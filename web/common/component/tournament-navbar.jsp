@@ -65,8 +65,9 @@
     if (engineName == null || engineName.trim().isEmpty()) {
         engineName = "SingleEliminationEngine";
     }
-    boolean showLiveStatus = fmtKey.contains("SINGLE") || fmtKey.contains("DOUBLE") || fmtKey.contains("GSL")
-            || "GSLEngine".equals(engineName) || "TourmaGSL".equals(engineName);
+    boolean showLiveStatus = !"true".equals(request.getParameter("hideSeedStatus"))
+            && (fmtKey.contains("SINGLE") || fmtKey.contains("DOUBLE") || fmtKey.contains("GSL")
+                || "GSLEngine".equals(engineName) || "TourmaGSL".equals(engineName));
 
     String view1Icon = request.getParameter("view1Icon");
     if (view1Icon == null || view1Icon.trim().isEmpty()) view1Icon = "fa-diagram-project";

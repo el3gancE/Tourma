@@ -30,6 +30,7 @@
     String dbTournamentStatus = "DRAFT";
     int cutTarget = 0;
     String tournamentType = "SINGLE_STAGE";
+    boolean leagueCup = false;
     String stageParam = request.getParameter("stage");
     int currentStage = (stageParam != null && "2".equals(stageParam.trim())) ? 2 : 1;
     String activeStepVal = (currentStage == 2) ? "stage2" : "stage1";
@@ -54,6 +55,16 @@
             if (t != null) {
                 if (t.getSeriesId() != null && !t.getSeriesId().trim().isEmpty()) {
                     seriesIdVal = t.getSeriesId().trim();
+                    var series = new dao.SeriesDAO().getSeriesById(seriesIdVal);
+                    if (series != null && "LEAGUE_SYSTEM".equals(series.getRankingModel())) {
+                        try {
+                            leagueCup = new dao.LeagueSeasonDAO().listSiblingCompetitions(seriesIdVal, tourneyId)
+                                    .stream().anyMatch(competition -> competition.divisionLevel() == 0
+                                            && competition.tournamentId().equals(t.getId()));
+                        } catch (Exception e) {
+                            application.log("Không thể xác định Cúp SE của mùa League.", e);
+                        }
+                    }
                 }
                 if (t.getName() != null && !t.getName().trim().isEmpty()) {
                     tourneyName = t.getName();
@@ -108,6 +119,9 @@
         dbMatchesJson = "[]";
         dbStage2Teams = null;
     }
+    String resetWarningText = leagueCup
+            ? "Hành động này sẽ xóa toàn bộ tỷ số và kết quả đã đấu, rồi khôi phục nhánh Cúp SE ban đầu."
+            : "Hành động này sẽ XÓA TOÀN BỘ tỷ số và kết quả các trận đã đấu, reset lại sơ đồ Single Elimination nguyên bản ban đầu từ danh sách hạt giống.";
 %>
 <!DOCTYPE html>
 <html lang="vi">
@@ -144,7 +158,7 @@
         <link rel="stylesheet" href="${pageContext.request.contextPath}/css/stage-end-popup.css?v=<%= System.currentTimeMillis() %>">
         <link rel="stylesheet" href="${pageContext.request.contextPath}/css/empty-team-alert.css?v=<%= System.currentTimeMillis() %>">
     </head>
-    <body class="ui-page tournament-workspace se-page">
+    <body class="ui-page tournament-workspace se-page<%= leagueCup ? " league-cup-page" : "" %>">
         <!-- Empty Team Alert Component -->
         <jsp:include page="/common/component/empty-team-alert.jsp" />
 
@@ -187,7 +201,8 @@
                 <jsp:param name="showReset" value="true" />
                 <jsp:param name="resetLabel" value="Reset Nhánh" />
                 <jsp:param name="resetModalTitle" value="Xác Nhận Reset Nhánh Đấu" />
-                <jsp:param name="resetWarningText" value="Hành động này sẽ XÓA TOÀN BỘ tỷ số và kết quả các trận đã đấu, reset lại sơ đồ Single Elimination nguyên bản ban đầu từ danh sách hạt giống." />
+                <jsp:param name="hideSeedStatus" value="<%= leagueCup %>" />
+                <jsp:param name="resetWarningText" value="<%= resetWarningText %>" />
                 <jsp:param name="engineName" value="SingleEliminationEngine" />
                 <jsp:param name="view1Icon" value="fa-diagram-project" />
                 <jsp:param name="view1Label" value="Sơ Đồ Cây" />
@@ -248,8 +263,8 @@
         <script src="${pageContext.request.contextPath}/js/bracket-algorithm.js?v=<%= System.currentTimeMillis() %>"></script>
         <script src="${pageContext.request.contextPath}/js/random-service.js?v=<%= System.currentTimeMillis() %>"></script>
         <script src="${pageContext.request.contextPath}/js/round-control-helper.js?v=<%= System.currentTimeMillis() %>"></script>
-        <script src="${pageContext.request.contextPath}/js/bracket-card.js?v=seed-storage-1"></script>
-        <script src="${pageContext.request.contextPath}/js/match-card.js?v=seed-storage-1"></script>
+        <script src="${pageContext.request.contextPath}/js/bracket-card.js?v=fixture-actions-1"></script>
+        <script src="${pageContext.request.contextPath}/js/match-card.js?v=fixture-actions-1"></script>
         <script src="${pageContext.request.contextPath}/js/bracket-viewport.js?v=<%= System.currentTimeMillis() %>"></script>
         <script src="${pageContext.request.contextPath}/js/final-stage-popup.js?v=<%= System.currentTimeMillis() %>"></script>
         <script src="${pageContext.request.contextPath}/js/empty-team-alert.js?v=<%= System.currentTimeMillis() %>"></script>

@@ -1,0 +1,86 @@
+.league-stats-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--ui-line);
+}
+
+.league-stats-tabs a {
+    padding: 7px 10px;
+    border-bottom: 3px solid transparent;
+    color: var(--ui-muted);
+    font-weight: 600;
+    font-size: .875rem;
+}
+
+.league-stats-tabs a:hover,
+.league-stats-tabs a[aria-current="page"] {
+    color: var(--ui-accent);
+}
+
+.league-stats-tabs a[aria-current="page"] {
+    border-bottom-color: var(--ui-accent);
+}
+
+.league-stats-legend {
+    margin: 0;
+    padding: 8px 12px;
+    color: var(--ui-muted);
+    font-size: .875rem;
+}
+
+.league-stats-scroll { overflow-x: auto; }
+.league-stats-scroll:focus-visible,
+.league-stats-tabs a:focus-visible {
+    outline: 2px solid var(--ui-accent);
+    outline-offset: -2px;
+}
+
+.league-stats-table {
+    width: 100%;
+    border-spacing: 0;
+    font-size: .875rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.league-stats-table th,
+.league-stats-table td {
+    padding: 5px 8px;
+    border-top: 1px solid var(--ui-line);
+    text-align: center;
+    white-space: nowrap;
+}
+
+.league-stats-table thead th { background: var(--ui-surface-alt); }
+
+.league-stats-table tr > :first-child {
+    position: sticky;
+    inset-inline-start: 0;
+    width: 1%;
+    min-width: 7rem;
+    max-width: clamp(8rem, 32vw, 18rem);
+    border-inline-end: 1px solid var(--ui-line);
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.league-stats-table tbody th { background: var(--ui-surface); }
+.league-stats-table td { color: var(--ui-muted); }
+
+.league-stats-result {
+    display: inline-grid;
+    place-items: center;
+    min-width: 1.375rem;
+    min-height: 1.375rem;
+    border-radius: 4px;
+    background: var(--ui-league-form-bg);
+    font-weight: 700;
+    font-size: .75rem;
+    text-decoration: none;
+}
+
+.league-stats-result.is-W { color: var(--ui-league-form-win); }
+.league-stats-result.is-D { color: var(--ui-league-form-draw); }
+.league-stats-result.is-L { color: var(--ui-league-form-loss); }

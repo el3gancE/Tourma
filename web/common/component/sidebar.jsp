@@ -130,10 +130,6 @@
 
     <% if (leagueSeries) { %>
     <% String leagueSeriesQuery = java.net.URLEncoder.encode(currentSeries.getId(), "UTF-8");
-       String leagueSeasonPath = seasonCompetitions.isEmpty()
-                ? "/league/dashboard?id=" + leagueSeriesQuery
-                : "/league/season/dashboard?id=" + leagueSeriesQuery + "&amp;seasonId="
-                    + java.net.URLEncoder.encode(seasonCompetitions.get(0).seasonId(), "UTF-8");
     %>
     <nav class="sidebar-section" aria-label="Chuỗi giải League">
         <ul class="sidebar-menu-list">
@@ -149,13 +145,25 @@
             </li>
         </ul>
     </nav>
-    <% if (!seasonCompetitions.isEmpty()) { %>
+    <% if (!seasonCompetitions.isEmpty()) {
+        String seasonQuery = "?id=" + leagueSeriesQuery + "&amp;seasonId="
+                + java.net.URLEncoder.encode(seasonCompetitions.get(0).seasonId(), "UTF-8");
+        int currentDivision = seasonCompetitions.stream()
+                .filter(competition -> competition.tournamentId().equals(request.getParameter("id")))
+                .mapToInt(dao.LeagueSeasonDAO.Competition::divisionLevel).findFirst().orElse(0);
+        String statsQuery = seasonQuery + (currentDivision > 0 ? "&amp;division=" + currentDivision : "");
+    %>
     <nav class="sidebar-section" aria-label="Mùa giải">
         <div class="sidebar-section-header">Mùa giải</div>
         <ul class="sidebar-menu-list">
             <li class="sidebar-menu-item">
-                <a class="sidebar-menu-link" href="${pageContext.request.contextPath}<%= leagueSeasonPath %>">
+                <a class="sidebar-menu-link" href="${pageContext.request.contextPath}/league/season/dashboard<%= seasonQuery %>">
                     <i class="fa-regular fa-calendar" aria-hidden="true"></i> <span>Tổng quan mùa</span>
+                </a>
+            </li>
+            <li class="sidebar-menu-item">
+                <a class="sidebar-menu-link" href="${pageContext.request.contextPath}/league/season/stats<%= statsQuery %>">
+                    <i class="fa-solid fa-chart-simple" aria-hidden="true"></i> <span>Thông số</span>
                 </a>
             </li>
             <% for (dao.LeagueSeasonDAO.Competition competition : seasonCompetitions) {

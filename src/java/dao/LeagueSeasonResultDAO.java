@@ -6,9 +6,13 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
 public class LeagueSeasonResultDAO {
     public static boolean isClosedTournament(Connection conn, String tournamentId) throws Exception {
@@ -41,6 +45,66 @@ public class LeagueSeasonResultDAO {
         public int getPoints() { return points; }
     }
     public record Review(String name, boolean closed, List<String> pending, List<Result> results, String revision) {}
+    public record RoundForm(List<Integer> rounds, List<Map<String, Object>> teams) {}
+
+    public RoundForm roundForm(String seasonId, int level) throws Exception {
+        String sql = """
+                SELECT e.team_key, e.team_name, d.tournament_id, t.id AS team_id, games.round_number,
+                       CASE WHEN games.status IN ('FINISHED','COMPLETED')
+                                 AND games.scored IS NOT NULL AND games.conceded IS NOT NULL
+                            THEN CASE WHEN games.scored > games.conceded THEN 'W'
+                                      WHEN games.scored < games.conceded THEN 'L' ELSE 'D' END
+                            ELSE 'pending' END AS outcome
+                FROM dbo.league_season_divisions d
+                JOIN dbo.league_season_entries e ON e.season_id=d.season_id AND e.division_level=d.division_level
+                LEFT JOIN dbo.teams t ON t.tournament_id=d.tournament_id
+                    AND t.normalized_name COLLATE Latin1_General_100_BIN2=e.team_key
+                LEFT JOIN (
+                    SELECT m.tournament_id, m.round_number, m.status, side.team_id, side.scored, side.conceded
+                    FROM dbo.matches m CROSS APPLY (VALUES (m.team1_id, m.score1, m.score2),
+                                                          (m.team2_id, m.score2, m.score1)) side(team_id, scored, conceded)
+                    WHERE m.bracket_type='ROUND_ROBIN' AND ISNULL(m.is_bye,0)=0
+                ) games ON games.tournament_id=t.tournament_id AND games.team_id=t.id
+                WHERE d.season_id=? AND d.division_level=?
+                ORDER BY e.team_name, e.team_key, games.round_number
+                """;
+        var rounds = new TreeSet<Integer>();
+        List<Map<String, Object>> teams = new ArrayList<>();
+        try (Connection conn = new DBContext().getConnection();
+             PreparedStatement query = conn.prepareStatement(sql)) {
+            query.setString(1, seasonId);
+            query.setInt(2, level);
+            String tournamentId = null;
+            try (ResultSet rows = query.executeQuery()) {
+                String lastKey = null;
+                Map<Integer, String> outcomes = new LinkedHashMap<>();
+                while (rows.next()) {
+                    String key = rows.getNString("team_key");
+                    if (!key.equals(lastKey)) {
+                        outcomes = new LinkedHashMap<>();
+                        tournamentId = rows.getString("tournament_id");
+                        teams.add(Map.of("name", rows.getNString("team_name"), "outcomes", outcomes,
+                                "teamId", java.util.Objects.toString(rows.getString("team_id"), "")));
+                        lastKey = key;
+                    }
+                    int round = rows.getInt("round_number");
+                    if (!rows.wasNull()) {
+                        rounds.add(round);
+                        outcomes.put(round, rows.getString("outcome"));
+                    }
+                }
+            }
+            if (tournamentId != null) {
+                Map<String, Integer> ranks = new HashMap<>();
+                for (var row : new RoundRobinDAO().getRoundRobinStandings(conn, tournamentId, 1)) {
+                    ranks.put(row.teamId, row.rank);
+                }
+                // Stable sort preserves the name order for entries without a standing.
+                teams.sort(Comparator.comparingInt(team -> ranks.getOrDefault(team.get("teamId"), Integer.MAX_VALUE)));
+            }
+        }
+        return new RoundForm(List.copyOf(rounds), teams);
+    }
 
     public List<String> pending(String seasonId) throws Exception {
         try (Connection conn = new DBContext().getConnection()) {

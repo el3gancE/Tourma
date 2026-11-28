@@ -181,6 +181,11 @@ public class DoubleEliminationDAO extends DBContext {
 
     /** Explicit match reset clears only dependent results and the slots fed by them. */
     public void resetMatchAndDependants(Connection conn, String tournamentId, String stageId, String matchId) throws Exception {
+        resetMatchAndDependants(conn, tournamentId, stageId, matchId, false);
+    }
+
+    public void resetMatchAndDependants(Connection conn, String tournamentId, String stageId, String matchId,
+            boolean preserveOtherResults) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement("SELECT t.stage1_status, s.stage_order FROM tournaments t JOIN tournament_stages s ON s.tournament_id = t.id WHERE t.id = ? AND s.id = ?")) {
             ps.setString(1, tournamentId); ps.setString(2, stageId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -190,10 +195,17 @@ public class DoubleEliminationDAO extends DBContext {
             }
         }
         Map<String, String[]> graph = new HashMap<>();
-        try (PreparedStatement ps = conn.prepareStatement("SELECT id, next_match_id, next_slot, loser_next_match_id, loser_next_slot FROM matches WITH (UPDLOCK, HOLDLOCK) WHERE tournament_id = ? AND (stage_id = ? OR (stage_id IS NULL AND ? IS NULL))")) {
+        var played = new java.util.HashSet<String>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id, next_match_id, next_slot, loser_next_match_id, loser_next_slot, "
+                + "CASE WHEN ISNULL(is_bye,0)=0 AND (score1 IS NOT NULL OR score2 IS NOT NULL OR status IN ('FINISHED','COMPLETED','DONE')) THEN 1 ELSE 0 END "
+                + "FROM matches WITH (UPDLOCK, HOLDLOCK) WHERE tournament_id = ? AND (stage_id = ? OR (stage_id IS NULL AND ? IS NULL))")) {
             ps.setString(1, tournamentId); ps.setString(2, stageId); ps.setString(3, stageId);
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) graph.put(rs.getString(1), new String[]{rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)});
+                while (rs.next()) {
+                    String id = rs.getString(1);
+                    graph.put(id, new String[]{rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)});
+                    if (preserveOtherResults && rs.getBoolean(6)) played.add(id);
+                }
             }
         }
         Map<String, boolean[]> affected = new java.util.LinkedHashMap<>();
@@ -201,6 +213,9 @@ public class DoubleEliminationDAO extends DBContext {
         affected.put(matchId, new boolean[2]); pending.add(matchId);
         while (!pending.isEmpty()) {
             String current = pending.remove();
+            if (!matchId.equals(current) && played.contains(current)) {
+                throw new IllegalStateException("Hãy reset kết quả trận phụ thuộc trên nhánh trước.");
+            }
             String[] links = graph.get(current);
             if (links == null) throw new IllegalStateException("Liên kết DE vượt ra ngoài stage hiện tại.");
             for (int edge = 0; edge < 4; edge += 2) {

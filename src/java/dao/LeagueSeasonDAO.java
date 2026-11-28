@@ -34,7 +34,7 @@ public class LeagueSeasonDAO {
     public record Setup(String name, boolean cup, List<Integer> legs, List<Integer> slots,
             Map<String, Integer> assignments) {}
     private record Entry(String name, String key) {}
-    public record Competition(String tournamentId, String label, String seasonId) {}
+    public record Competition(String tournamentId, String label, String seasonId, int divisionLevel) {}
 
     public List<Competition> listSiblingCompetitions(String seriesId, String tournamentId) throws Exception {
         String sql = """
@@ -62,8 +62,9 @@ public class LeagueSeasonDAO {
             statement.setString(3, tournamentId);
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    String label = rows.getBoolean("is_cup") ? "Cúp SE" : "Hạng " + rows.getInt("division_level");
-                    competitions.add(new Competition(rows.getString("tournament_id"), label, rows.getString("season_id")));
+                    int level = rows.getInt("division_level");
+                    String label = rows.getBoolean("is_cup") ? "Cúp SE" : "Hạng " + level;
+                    competitions.add(new Competition(rows.getString("tournament_id"), label, rows.getString("season_id"), level));
                 }
             }
         }

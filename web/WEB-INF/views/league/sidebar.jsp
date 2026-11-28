@@ -5,6 +5,7 @@
 </c:url>
 <c:url var="leagueTeamUrl" value="/league/season/teams"><c:param name="id" value="${leagueSeries.id}" /></c:url>
 <c:url var="leagueSeasonUrl" value="/league/season/create"><c:param name="id" value="${leagueSeries.id}" /></c:url>
+<c:set var="statsSeasonId" value="${empty leagueCurrentSeasonId ? leagueLatestSeason.id : leagueCurrentSeasonId}" />
 <details class="tournament-navigation" open>
     <summary>Điều hướng League</summary>
     <aside class="app-left-sidebar tournament-sidebar" aria-label="Điều hướng League">
@@ -34,25 +35,41 @@
                 </c:if>
             </ul>
         </nav>
-        <c:if test="${not empty leagueSeasons}">
-            <nav class="sidebar-section" aria-label="Mùa giải">
-                <div class="sidebar-section-header">Mùa giải</div>
-                <ul class="sidebar-menu-list">
-                    <c:forEach var="item" items="${leagueSeasons}">
-                        <c:url var="itemUrl" value="/league/season/dashboard">
-                            <c:param name="id" value="${leagueSeries.id}" /><c:param name="seasonId" value="${item.id}" />
-                        </c:url>
-                        <li class="sidebar-menu-item">
-                            <a class="sidebar-menu-link ${leagueCurrentSeasonId == item.id ? 'active' : ''}"
-                               aria-current="${leagueCurrentSeasonId == item.id ? 'true' : 'false'}"
-                               href="<c:out value='${itemUrl}' />">
-                                <i class="fa-regular fa-calendar" aria-hidden="true"></i>
-                                <span><c:out value="${item.name}" /></span>
+        <nav class="sidebar-section" aria-label="Mùa giải">
+            <div class="sidebar-section-header">Mùa giải</div>
+            <ul class="sidebar-menu-list">
+                <c:forEach var="item" items="${leagueSeasons}">
+                    <c:url var="itemUrl" value="/league/season/dashboard">
+                        <c:param name="id" value="${leagueSeries.id}" /><c:param name="seasonId" value="${item.id}" />
+                    </c:url>
+                    <li class="sidebar-menu-item">
+                        <a class="sidebar-menu-link ${leagueCurrentSeasonId == item.id and leagueSection != 'stats' ? 'active' : ''}"
+                           aria-current="${leagueCurrentSeasonId == item.id and leagueSection != 'stats' ? 'page' : 'false'}"
+                           href="<c:out value='${itemUrl}' />">
+                            <i class="fa-regular fa-calendar" aria-hidden="true"></i>
+                            <span><c:out value="${item.name}" /></span>
+                        </a>
+                    </li>
+                </c:forEach>
+                <li class="sidebar-menu-item">
+                    <c:choose>
+                        <c:when test="${not empty statsSeasonId}">
+                            <c:url var="statsUrl" value="/league/season/stats">
+                                <c:param name="id" value="${leagueSeries.id}" /><c:param name="seasonId" value="${statsSeasonId}" />
+                            </c:url>
+                            <a class="sidebar-menu-link ${leagueSection == 'stats' ? 'active' : ''}"
+                               aria-current="${leagueSection == 'stats' ? 'page' : 'false'}" href="<c:out value='${statsUrl}' />">
+                                <i class="fa-solid fa-chart-simple" aria-hidden="true"></i> Thông số
                             </a>
-                        </li>
-                    </c:forEach>
-                </ul>
-            </nav>
-        </c:if>
+                        </c:when>
+                        <c:otherwise>
+                            <span class="sidebar-menu-link" aria-disabled="true">
+                                <i class="fa-solid fa-chart-simple" aria-hidden="true"></i> Thông số
+                            </span>
+                        </c:otherwise>
+                    </c:choose>
+                </li>
+            </ul>
+        </nav>
     </aside>
 </details>
