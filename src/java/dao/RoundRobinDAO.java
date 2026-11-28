@@ -47,7 +47,7 @@ public class RoundRobinDAO extends DBContext {
                 + "LEFT JOIN teams t2 ON m.team2_id = t2.id "
                 + "LEFT JOIN teams tw ON m.winner_id = tw.id "
                 + "WHERE m.tournament_id = ? "
-                + "ORDER BY m.round_number ASC, m.id ASC";
+                + "ORDER BY m.round_number ASC, m.match_order ASC, m.id ASC";
 
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -222,11 +222,12 @@ public class RoundRobinDAO extends DBContext {
     }
 
     private void initializeRoundRobinScheduleInDB(String tournamentId, int stageOrder, List<Team> teams) {
+        record Pairing(Team home, Team away) {}
+
         List<Team> teamList = new ArrayList<>(teams);
-        boolean hasDummy = false;
-        if (teamList.size() % 2 != 0) {
+        boolean hasBye = teamList.size() % 2 != 0;
+        if (hasBye) {
             teamList.add(null); // Dummy team for BYE
-            hasDummy = true;
         }
 
         int numTeams = teamList.size();
@@ -248,14 +249,24 @@ public class RoundRobinDAO extends DBContext {
                 int legs=TournamentDAO.getLeagueRules(conn,tournamentId,stageOrder)[3];
                 for(int leg=0;leg<legs;leg++) for (int r = 0; r < numRounds; r++) {
                     int roundNumber = leg*numRounds + r + 1;
+                    List<Pairing> roundPairings = new ArrayList<>(matchesPerRound);
+                    // With a BYE, group the fixed slot's swaps in pairs to
+                    // balance the matches actually played.
+                    int fixedSlotTurn = hasBye ? (r + (teams.size() % 4 == 1 ? 1 : 0)) / 2 : r;
                     for (int m = 0; m < matchesPerRound; m++) {
-                        Team t1 = teamList.get(leg%2==0?m:numTeams-1-m);
-                        Team t2 = teamList.get(leg%2==0?numTeams-1-m:m);
+                        boolean swapSides = ((m == 0 ? fixedSlotTurn : m) + leg) % 2 != 0;
+                        int opposite = numTeams - 1 - m;
+                        Team t1 = teamList.get(swapSides ? opposite : m);
+                        Team t2 = teamList.get(swapSides ? m : opposite);
 
-                        if (t1 == null || t2 == null) {
-                            continue; // Skip match against BYE dummy
+                        if (t1 != null && t2 != null) {
+                            roundPairings.add(new Pairing(t1, t2));
                         }
+                    }
 
+                    Collections.shuffle(roundPairings);
+                    for (int m = 0; m < roundPairings.size(); m++) {
+                        Pairing pairing = roundPairings.get(m);
                         String matchId = "M_" + tournamentId + drawId + "_RR_R" + roundNumber + "_" + (m + 1);
                         ps.setString(1, matchId);
                         ps.setString(2, tournamentId);
@@ -264,8 +275,8 @@ public class RoundRobinDAO extends DBContext {
                         ps.setInt(5, matchSeq++);
                         ps.setString(6, "Vòng " + roundNumber + " - Trận " + (m + 1));
                         ps.setString(7, "ROUND_ROBIN");
-                        ps.setString(8, t1.getId());
-                        ps.setString(9, t2.getId());
+                        ps.setString(8, pairing.home().getId());
+                        ps.setString(9, pairing.away().getId());
                         ps.setBoolean(10, false);
                         ps.setString(11, "READY");
                         ps.addBatch();

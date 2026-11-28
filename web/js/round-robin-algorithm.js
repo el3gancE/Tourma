@@ -78,23 +78,13 @@
                     };
 
                     var roundPairings = [];
+                    // Keep the same home/away rule as the database schedule.
+                    var fixedSlotTurn = hasBye ? Math.floor((r + (numTeams % 4 === 1 ? 1 : 0)) / 2) : r;
                     for (var m = 0; m < matchesPerRound; m++) {
-                        var homeIdx = circle[m];
-                        var awayIdx = circle[T - 1 - m];
-
-                        // For the fixed pivot team (index 0), alternate Home/Away across rounds for fairness
-                        if (m === 0 && r % 2 === 1) {
-                            var temp = homeIdx;
-                            homeIdx = awayIdx;
-                            awayIdx = temp;
-                        }
-
-                        // In reverse legs (Lượt về), swap Home & Away
-                        if (isReverseLeg) {
-                            var swap = homeIdx;
-                            homeIdx = awayIdx;
-                            awayIdx = swap;
-                        }
+                        var swapSides = ((m === 0 ? fixedSlotTurn : m) % 2 !== 0) !== isReverseLeg;
+                        var opposite = T - 1 - m;
+                        var homeIdx = circle[swapSides ? opposite : m];
+                        var awayIdx = circle[swapSides ? m : opposite];
 
                         var t1Item = workingTeams[homeIdx];
                         var t2Item = workingTeams[awayIdx];
