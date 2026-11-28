@@ -1231,6 +1231,7 @@
             var previous = quick ? this.captureMatchState() : null;
             var t1Name = m.team1?.name || '';
             var t2Name = m.team2?.name || '';
+            var winnerChanged = this.getMatchWinner(m) !== (winnerId === 'team1' ? m.team1 : m.team2);
             // Instant optimistic UI update so Quick Mode responds immediately
             m.team1 = m.team1 || { name: t1Name };
             m.team2 = m.team2 || { name: t2Name };
@@ -1240,7 +1241,8 @@
             m.status = 'COMPLETED';
 
             var isT1 = (winnerId === 'team1');
-            if (window.TourmaDoubleElimAlgorithm && typeof window.TourmaDoubleElimAlgorithm.propagateMatchResult === 'function') {
+            if (winnerChanged && window.TourmaDoubleElimAlgorithm
+                    && typeof window.TourmaDoubleElimAlgorithm.propagateMatchResult === 'function') {
                 window.TourmaDoubleElimAlgorithm.propagateMatchResult(this.matchesMap, m.matchId, winnerId, isT1);
             }
             this.fillMissingPlaceholders();

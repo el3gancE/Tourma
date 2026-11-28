@@ -123,8 +123,8 @@ public class MatchUpdateServlet extends HttpServlet {
 
             if ("resetFixtureResult".equals(action)) {
                 try {
-                    resetFixtureResult(tournamentId, params.get("matchId"));
-                    out.print("{\"status\":\"success\"}");
+                    out.print(resetFixtureResult(tournamentId, params.get("matchId"),
+                            params.get("team1Name"), params.get("team2Name")));
                 } catch (IllegalStateException error) {
                     response.setStatus(HttpServletResponse.SC_CONFLICT);
                     out.print(SetupJson.encode(Map.of("status", "error", "message", error.getMessage())));
@@ -191,6 +191,8 @@ public class MatchUpdateServlet extends HttpServlet {
             if (result.success) {
                 out.print("{"
                         + "\"status\":\"success\","
+                        + "\"resetDependants\":" + result.resetDependants + ","
+                        + "\"winnerChanged\":" + result.winnerChanged + ","
                         + "\"message\":\"Cập nhật kết quả thành công!\","
                         + "\"matchId\":\"" + escapeJson(result.matchId) + "\","
                         + "\"winnerId\":\"" + escapeJson(result.winnerId != null ? result.winnerId : "") + "\","
@@ -214,6 +216,8 @@ public class MatchUpdateServlet extends HttpServlet {
 
     public static class MatchUpdateResult {
         public boolean success;
+        public boolean resetDependants;
+        public boolean winnerChanged;
         public String errorMessage = "";
         public String matchId = "";
         public String winnerId = null;
@@ -290,9 +294,9 @@ public class MatchUpdateServlet extends HttpServlet {
         if (activeFormat != null && activeFormat.toUpperCase().contains("SWISS")) {
             dao.SwissSystemDAO swiss = new dao.SwissSystemDAO();
             res.success = score1 != null && score2 != null
-                    && swiss.saveMatchScore(tournamentId,currentStage,matchId,score1,score2,winnerFlag);
+                    && swiss.saveMatchScore(tournamentId,currentStage,matchId,score1,score2,winnerFlag,team1Name,team2Name);
             res.matchId=matchId;
-            res.errorMessage = res.success ? "" : "Không thể sửa kết quả Swiss: kiểm tra khóa stage, tỷ số và các vòng sau đã thi đấu.";
+            res.errorMessage = res.success ? "" : "Không thể sửa kết quả Swiss. Hãy kiểm tra tỷ số và trạng thái khóa stage.";
             res.matchesJson=swiss.getMatchesJsonForFrontend(tournamentId,currentStage);
             return res;
         }
@@ -535,6 +539,8 @@ public class MatchUpdateServlet extends HttpServlet {
             }
 
             boolean isDoubleElimination = false;
+            boolean linkedFormat = false;
+            String matchFormat = null;
             int resolvedStageOrder = 1;
             String previousWinner = null;
             String currentTourneyStatus = null;
@@ -546,14 +552,39 @@ public class MatchUpdateServlet extends HttpServlet {
                     }
                 }
             }
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT m.winner_id, s.format, s.stage_order FROM matches m WITH (UPDLOCK, HOLDLOCK) LEFT JOIN tournament_stages s ON s.id = m.stage_id AND s.tournament_id = m.tournament_id WHERE m.id = ? AND m.tournament_id = ?")) {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT COALESCE(m.winner_id, CASE
+                               WHEN m.status IN ('FINISHED','COMPLETED','DONE') THEN
+                                   CASE WHEN m.score1 > m.score2 THEN m.team1_id
+                                        WHEN m.score2 > m.score1 THEN m.team2_id
+                                        WHEN m.penalty1 > m.penalty2 THEN m.team1_id
+                                        WHEN m.penalty2 > m.penalty1 THEN m.team2_id END END),
+                           COALESCE(s.format,m.bracket_type), s.stage_order, m.stage_id,
+                           a.raw_name, b.raw_name, m.team1_id, m.team2_id
+                    FROM matches m WITH (UPDLOCK,HOLDLOCK)
+                    LEFT JOIN tournament_stages s ON s.id=m.stage_id AND s.tournament_id=m.tournament_id
+                    LEFT JOIN teams a ON a.id=m.team1_id
+                    LEFT JOIN teams b ON b.id=m.team2_id
+                    WHERE m.id=? AND m.tournament_id=?
+                    """)) {
                 ps.setString(1, dbMatchId); ps.setString(2, resolvedTourneyId);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         previousWinner = rs.getString(1);
-                        isDoubleElimination = "DOUBLE_ELIMINATION".equalsIgnoreCase(rs.getString(2));
+                        String format = rs.getString(2);
+                        matchFormat = format;
+                        isDoubleElimination = "DOUBLE_ELIMINATION".equalsIgnoreCase(format);
+                        linkedFormat = isDoubleElimination || "GSL".equalsIgnoreCase(format)
+                                || "SINGLE_ELIMINATION".equalsIgnoreCase(format)
+                                || "MAIN".equalsIgnoreCase(format) || "THIRD_PLACE".equalsIgnoreCase(format);
                         if (rs.getObject(3) != null) resolvedStageOrder = rs.getInt(3);
+                        stageId = rs.getString(4);
+                        if (linkedFormat && (team1Id == null || team2Id == null
+                                || !team1Id.equals(rs.getString(7)) || !team2Id.equals(rs.getString(8))
+                                || (team1Name != null && !team1Name.trim().equalsIgnoreCase(rs.getString(5)))
+                                || (team2Name != null && !team2Name.trim().equalsIgnoreCase(rs.getString(6))))) {
+                            throw new IllegalStateException("Hai đội trong trận đã thay đổi. Vui lòng tải lại trang.");
+                        }
                     } else {
                         throw new IllegalStateException("Trận đấu đã thay đổi. Vui lòng tải lại trang.");
                     }
@@ -566,8 +597,10 @@ public class MatchUpdateServlet extends HttpServlet {
             if (isDoubleElimination && (team1Id == null || team2Id == null || team1Id.equals(team2Id) || winnerId == null)) {
                 throw new IllegalStateException("Trận DE cần đủ hai đội và một đội thắng hợp lệ.");
             }
-            if (isDoubleElimination && previousWinner != null && !java.util.Objects.equals(previousWinner, winnerId)) {
-                new dao.DoubleEliminationDAO().assertResultChangeAllowed(conn, resolvedTourneyId, stageId, dbMatchId);
+            boolean winnerChanged = !java.util.Objects.equals(previousWinner, winnerId);
+            boolean resetDependants = linkedFormat && previousWinner != null && winnerChanged;
+            if (resetDependants) {
+                dao.DoubleEliminationDAO.resetLinkedMatches(conn, resolvedTourneyId, stageId, dbMatchId);
             }
 
             // 4. Update match in matches table
@@ -592,7 +625,7 @@ public class MatchUpdateServlet extends HttpServlet {
             }
 
             // 5. Advance Winner to next_match_id (Exact Match Priority!)
-            if (winnerId != null && nextMatchId != null && !nextMatchId.trim().isEmpty() && resolvedTourneyId != null) {
+            if ((!linkedFormat || winnerChanged) && winnerId != null && nextMatchId != null && !nextMatchId.trim().isEmpty() && resolvedTourneyId != null) {
                 String nextClean = nextMatchId.trim();
                 String slotCol = ("SLOT_2".equalsIgnoreCase(nextSlot) || "2".equals(nextSlot)) ? "team2_id" : "team1_id";
                 String otherSlotCol = slotCol.equals("team1_id") ? "team2_id" : "team1_id";
@@ -628,7 +661,7 @@ public class MatchUpdateServlet extends HttpServlet {
             }
 
             // 6. Advance Loser to loser_next_match_id (Double Elimination Lower Bracket Drop - Exact Match Priority!)
-            if (loserId != null && loserNextMatchId != null && !loserNextMatchId.trim().isEmpty() && resolvedTourneyId != null) {
+            if ((!linkedFormat || winnerChanged) && loserId != null && loserNextMatchId != null && !loserNextMatchId.trim().isEmpty() && resolvedTourneyId != null) {
                 String dropClean = loserNextMatchId.trim();
                 String slotCol = ("SLOT_2".equalsIgnoreCase(loserNextSlot) || "2".equals(loserNextSlot)) ? "team2_id" : "team1_id";
                 String otherSlotCol = slotCol.equals("team1_id") ? "team2_id" : "team1_id";
@@ -683,6 +716,8 @@ public class MatchUpdateServlet extends HttpServlet {
             conn.commit();
 
             res.success = true;
+            res.resetDependants = resetDependants;
+            res.winnerChanged = winnerChanged;
             res.matchId = dbMatchId;
             res.winnerId = winnerId;
             res.winnerName = winnerName;
@@ -696,9 +731,9 @@ public class MatchUpdateServlet extends HttpServlet {
             RollingWindowPointService.clearAllCaches();
             TournamentDAO.clearTournamentCaches();
 
-            if (isDoubleElimination) {
+            if (isDoubleElimination || resetDependants) {
                 try {
-                    res.matchesJson = new dao.DoubleEliminationDAO().getMatchesJsonForFrontend(resolvedTourneyId, resolvedStageOrder, true);
+                    res.matchesJson = fixtureSnapshot(resolvedTourneyId, resolvedStageOrder, matchFormat);
                 } catch (Exception ignore) {}
             }
 
@@ -717,10 +752,12 @@ public class MatchUpdateServlet extends HttpServlet {
     /**
      * Resets a match: clears score, winner, loser and resets status to PENDING/READY.
      */
-    private void resetFixtureResult(String tournamentId, String matchId) throws Exception {
+    private String resetFixtureResult(String tournamentId, String matchId, String team1Name, String team2Name) throws Exception {
         if (tournamentId == null || matchId == null || matchId.isBlank()) {
             throw new IllegalStateException("Không tìm thấy trận đấu.");
         }
+        String format;
+        int stage;
         try (Connection conn = new DBContext().getConnection()) {
             conn.setAutoCommit(false);
             try {
@@ -734,21 +771,16 @@ public class MatchUpdateServlet extends HttpServlet {
                 if (dao.LeagueSeasonResultDAO.isClosedTournament(conn, tournamentId)) {
                     throw new IllegalStateException("Mùa League đã chốt.");
                 }
-                String next;
-                String nextSlot;
-                String loserNext;
-                String loserSlot;
                 String groupId;
                 String stageId;
-                String format;
                 int round;
-                int stage;
                 try (PreparedStatement query = conn.prepareStatement("""
-                        SELECT m.next_match_id, m.next_slot, m.loser_next_match_id, m.loser_next_slot,
-                               COALESCE(s.stage_order, 1), m.group_id, m.stage_id, m.round_number,
-                               COALESCE(s.format, m.bracket_type) AS format
+                        SELECT COALESCE(s.stage_order, 1), m.group_id, m.stage_id, m.round_number,
+                               COALESCE(s.format, m.bracket_type) AS format, a.raw_name, b.raw_name
                         FROM dbo.matches m
                         LEFT JOIN dbo.tournament_stages s ON s.id=m.stage_id AND s.tournament_id=m.tournament_id
+                        JOIN dbo.teams a ON a.id=m.team1_id
+                        JOIN dbo.teams b ON b.id=m.team2_id
                         WHERE m.id=? AND m.tournament_id=? AND ISNULL(m.is_bye,0)=0
                           AND m.team1_id IS NOT NULL AND m.team2_id IS NOT NULL
                           AND m.status IN ('COMPLETED','FINISHED','DONE')
@@ -761,24 +793,35 @@ public class MatchUpdateServlet extends HttpServlet {
                     query.setString(2, tournamentId);
                     try (ResultSet row = query.executeQuery()) {
                         if (!row.next()) throw new IllegalStateException("Không tìm thấy kết quả trận có thể reset.");
-                        next = row.getString(1);
-                        nextSlot = row.getString(2);
-                        loserNext = row.getString(3);
-                        loserSlot = row.getString(4);
-                        stage = row.getInt(5);
-                        groupId = row.getString(6);
-                        stageId = row.getString(7);
-                        round = row.getInt(8);
-                        format = row.getString(9);
+                        if ((team1Name != null && !team1Name.trim().equalsIgnoreCase(row.getString(6)))
+                                || (team2Name != null && !team2Name.trim().equalsIgnoreCase(row.getString(7)))) {
+                            throw new IllegalStateException("Hai đội trong trận đã thay đổi. Vui lòng tải lại trang.");
+                        }
+                        stage = row.getInt(1);
+                        groupId = row.getString(2);
+                        stageId = row.getString(3);
+                        round = row.getInt(4);
+                        format = row.getString(5);
                     }
                 }
                 TournamentDAO.assertStageEditable(conn, tournamentId, stage);
                 if ("DOUBLE_ELIMINATION".equals(format)) {
-                    new dao.DoubleEliminationDAO().resetMatchAndDependants(conn, tournamentId, stageId, matchId, true);
+                    new dao.DoubleEliminationDAO().resetMatchAndDependants(conn, tournamentId, stageId, matchId);
                 } else {
-                    if (format.startsWith("SWISS")) assertLatestSwissRound(conn, tournamentId, stage, round);
-                    clearFixtureResult(conn, tournamentId, matchId, new String[]{next, loserNext},
-                            new String[]{nextSlot, loserSlot});
+                    if (format.startsWith("SWISS")) {
+                        dao.SwissSystemDAO.invalidateLaterRounds(conn, tournamentId, stage, round);
+                    } else if ("SINGLE_ELIMINATION".equals(format) || "GSL".equals(format)
+                            || "MAIN".equals(format) || "THIRD_PLACE".equals(format)) {
+                        dao.DoubleEliminationDAO.resetLinkedMatches(conn, tournamentId, stageId, matchId);
+                    }
+                    try (PreparedStatement clear = conn.prepareStatement("""
+                            UPDATE dbo.matches SET score1=NULL, score2=NULL, penalty1=NULL, penalty2=NULL,
+                                winner_id=NULL, loser_id=NULL, status='READY' WHERE id=? AND tournament_id=?
+                            """)) {
+                        clear.setString(1, matchId);
+                        clear.setString(2, tournamentId);
+                        clear.executeUpdate();
+                    }
                     if ("GROUP_STAGE".equals(format)) recalculateGroupStandings(conn, groupId);
                 }
                 conn.commit();
@@ -788,50 +831,20 @@ public class MatchUpdateServlet extends HttpServlet {
             }
         }
         RollingWindowPointService.clearAllCaches();
+        return "{\"status\":\"success\",\"format\":" + SetupJson.encode(format)
+                + ",\"matchesData\":" + fixtureSnapshot(tournamentId, stage, format) + "}";
     }
 
-    private void assertLatestSwissRound(Connection conn, String tournamentId, int stage, int round)
-            throws java.sql.SQLException {
-        try (PreparedStatement query = conn.prepareStatement("""
-                SELECT 1 FROM dbo.matches m
-                LEFT JOIN dbo.tournament_stages s ON s.id=m.stage_id AND s.tournament_id=m.tournament_id
-                WHERE m.tournament_id=? AND (COALESCE(s.stage_order,1)>?
-                   OR (COALESCE(s.stage_order,1)=? AND m.round_number>?))
-                """)) {
-            query.setString(1, tournamentId);
-            query.setInt(2, stage);
-            query.setInt(3, stage);
-            query.setInt(4, round);
-            try (ResultSet row = query.executeQuery()) {
-                if (row.next()) throw new IllegalStateException(
-                        "Swiss đã xếp cặp vòng sau. Dùng nút reset vòng để cập nhật các cặp đấu.");
-            }
-        }
-    }
-
-    private void clearFixtureResult(Connection conn, String tournamentId, String matchId, String[] links, String[] slots)
-            throws java.sql.SQLException {
-    String clearResult = "score1=NULL, score2=NULL, penalty1=NULL, penalty2=NULL, winner_id=NULL, loser_id=NULL";
-    for (int i = 0; i < links.length; i++) {
-        if (links[i] == null || links[i].isBlank()) continue;
-        String slot = "SLOT_2".equalsIgnoreCase(slots[i]) || "2".equals(slots[i]) ? "team2_id" : "team1_id";
-        try (PreparedStatement clear = conn.prepareStatement(
-                "UPDATE dbo.matches SET " + slot + "=NULL, " + clearResult + ", status='PENDING' "
-                + "WHERE id=? AND tournament_id=? AND score1 IS NULL AND score2 IS NULL AND winner_id IS NULL "
-                + "AND status NOT IN ('COMPLETED','FINISHED','DONE')")) {
-            clear.setString(1, links[i]);
-            clear.setString(2, tournamentId);
-            if (clear.executeUpdate() != 1) {
-                throw new IllegalStateException("Hãy reset kết quả trận kế tiếp trên nhánh trước.");
-            }
-        }
-    }
-    try (PreparedStatement clear = conn.prepareStatement(
-            "UPDATE dbo.matches SET " + clearResult + ", status='READY' WHERE id=? AND tournament_id=?")) {
-        clear.setString(1, matchId);
-        clear.setString(2, tournamentId);
-        clear.executeUpdate();
-    }
+    private String fixtureSnapshot(String tournamentId, int stage, String format) {
+        return switch (format) {
+            case "DOUBLE_ELIMINATION" -> new dao.DoubleEliminationDAO()
+                    .getMatchesJsonForFrontend(tournamentId, stage, true);
+            case "GSL" -> new dao.GSLStageDAO().getMatchesJsonForFrontend(tournamentId, stage);
+            case "SWISS", "SWISS_LITE" -> new dao.SwissSystemDAO().getMatchesJsonForFrontend(tournamentId, stage);
+            case "ROUND_ROBIN" -> new dao.RoundRobinDAO().getMatchesJsonForFrontend(tournamentId, stage);
+            case "GROUP_STAGE" -> new dao.GroupStageDAO().getMatchesJsonForFrontend(tournamentId, stage);
+            default -> new dao.SingleEliminationDAO().getMatchesJsonForFrontend(tournamentId, stage);
+        };
     }
 
     public boolean handleResetMatch(String tournamentId, String matchId) {

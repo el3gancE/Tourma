@@ -711,6 +711,11 @@
 
     // Export TourmaGroupStage Engine
     window.TourmaGroupStage = {
+        replaceMatchResults: function (matches) {
+            applyDbMatches(matches);
+            renderCurrentView();
+            checkGroupStageCompletion();
+        },
         waitForPendingSaves: function () { return Promise.all(Array.from(pendingSaves)).then(function(results){if(results.some(function(ok){return !ok;})) throw new Error("Có kết quả chưa lưu được.");}); },
         tournamentId: tournamentId,
         init: initGroupStageEngine,

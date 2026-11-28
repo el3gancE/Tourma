@@ -681,6 +681,11 @@ public class SwissSystemDAO extends DBContext {
     // ------------------------------------------------------------------------
 
     public boolean saveMatchScore(String tournamentId, int stageOrder, String matchId, int score1, int score2, String winnerId) {
+        return saveMatchScore(tournamentId, stageOrder, matchId, score1, score2, winnerId, null, null);
+    }
+
+    public boolean saveMatchScore(String tournamentId, int stageOrder, String matchId, int score1, int score2,
+            String winnerId, String expectedTeam1, String expectedTeam2) {
         if (tournamentId == null || matchId == null) return false;
 
         if (score1 < 0 || score2 < 0 || score1 == score2) return false;
@@ -690,18 +695,21 @@ public class SwissSystemDAO extends DBContext {
             int round = -1, order = -1;
             java.util.regex.Matcher key = java.util.regex.Pattern.compile("^R(\\d+)_M(\\d+)$").matcher(matchId);
             if (key.matches()) { round=Integer.parseInt(key.group(1)); order=Integer.parseInt(key.group(2)); }
-            String sql="SELECT m.id,m.stage_id,m.team1_id,m.team2_id,m.round_number,m.score1,m.score2 FROM matches m "
-                + "LEFT JOIN tournament_stages s ON s.id=m.stage_id WHERE m.tournament_id=? "
+            String sql="SELECT m.id,m.team1_id,m.team2_id,m.round_number,m.score1,m.score2,a.raw_name,b.raw_name FROM matches m "
+                + "LEFT JOIN tournament_stages s ON s.id=m.stage_id "
+                + "LEFT JOIN teams a ON a.id=m.team1_id LEFT JOIN teams b ON b.id=m.team2_id WHERE m.tournament_id=? "
                 + "AND (s.stage_order=? OR (m.stage_id IS NULL AND ?=1)) AND m.bracket_type='SWISS' "
                 + "AND (m.id=? OR (m.round_number=? AND m.match_order=?))";
-            String actualId, stageId, t1, t2; int actualRound; Integer old1, old2;
+            String actualId, t1, t2; int actualRound; Integer old1, old2;
             try (PreparedStatement ps=conn.prepareStatement(sql)) {
                 ps.setString(1,tournamentId); ps.setInt(2,stageOrder); ps.setInt(3,stageOrder);
                 ps.setString(4,matchId); ps.setInt(5,round); ps.setInt(6,order);
                 try(ResultSet rs=ps.executeQuery()) {
                     if(!rs.next()) return false;
-                    actualId=rs.getString(1); stageId=rs.getString(2); t1=rs.getString(3); t2=rs.getString(4);
-                    actualRound=rs.getInt(5); old1=(Integer)rs.getObject(6); old2=(Integer)rs.getObject(7);
+                    actualId=rs.getString(1); t1=rs.getString(2); t2=rs.getString(3);
+                    actualRound=rs.getInt(4); old1=(Integer)rs.getObject(5); old2=(Integer)rs.getObject(6);
+                    if ((expectedTeam1 != null && !expectedTeam1.trim().equalsIgnoreCase(rs.getString(7)))
+                            || (expectedTeam2 != null && !expectedTeam2.trim().equalsIgnoreCase(rs.getString(8)))) return false;
                     if(rs.next() || t1==null || t2==null || t1.equals(t2)) return false;
                 }
             }
@@ -709,18 +717,12 @@ public class SwissSystemDAO extends DBContext {
             String supplied="team1".equalsIgnoreCase(winnerId)?t1:"team2".equalsIgnoreCase(winnerId)?t2:winnerId;
             if(supplied!=null && !supplied.isEmpty() && !"null".equalsIgnoreCase(supplied) && !winner.equals(supplied)) return false;
             if(!Objects.equals(old1,score1) || !Objects.equals(old2,score2)) {
-                // A previous score must never silently discard results in a later round/stage.
-                try(PreparedStatement ps=conn.prepareStatement("SELECT COUNT(*) FROM matches m LEFT JOIN tournament_stages s ON s.id=m.stage_id WHERE m.tournament_id=? AND ((ISNULL(s.stage_order,1)=? AND m.round_number>? AND (m.score1 IS NOT NULL OR m.score2 IS NOT NULL OR m.winner_id IS NOT NULL)) OR (?=1 AND s.stage_order>1))")) {
-                    ps.setString(1,tournamentId); ps.setInt(2,stageOrder); ps.setInt(3,actualRound); ps.setInt(4,stageOrder);
-                    try(ResultSet rs=ps.executeQuery()) { rs.next(); if(rs.getInt(1)>0) return false; }
-                }
-                try(PreparedStatement ps=conn.prepareStatement("DELETE FROM matches WHERE tournament_id=? AND (stage_id=? OR (stage_id IS NULL AND ?=1)) AND round_number>?")) {
-                    ps.setString(1,tournamentId); ps.setString(2,stageId); ps.setInt(3,stageOrder); ps.setInt(4,actualRound); ps.executeUpdate();
+                if (old1 != null && old2 != null && (old1 > old2) != (score1 > score2)) {
+                    invalidateLaterRounds(conn, tournamentId, stageOrder, actualRound);
                 }
                 try(PreparedStatement ps=conn.prepareStatement("UPDATE matches SET score1=?,score2=?,winner_id=?,loser_id=?,status='FINISHED' WHERE id=?")) {
                     ps.setInt(1,score1); ps.setInt(2,score2); ps.setString(3,winner); ps.setString(4,loser); ps.setString(5,actualId); ps.executeUpdate();
                 }
-                if(stageOrder==1) try(PreparedStatement ps=conn.prepareStatement("UPDATE tournaments SET stage2_teams=NULL WHERE id=?")) { ps.setString(1,tournamentId); ps.executeUpdate(); }
             }
             conn.commit();
         } catch(Exception e) { e.printStackTrace(); return false; }
@@ -728,6 +730,35 @@ public class SwissSystemDAO extends DBContext {
         TournamentDAO.clearTournamentCache(tournamentId);
         service.RollingWindowPointService.clearAllCaches();
         return true;
+    }
+
+    public static void invalidateLaterRounds(Connection conn, String tournamentId, int stageOrder, int round)
+            throws java.sql.SQLException {
+        if (stageOrder == 1) {
+            try (PreparedStatement query = conn.prepareStatement("""
+                    SELECT 1 FROM matches m JOIN tournament_stages s ON s.id=m.stage_id
+                    WHERE m.tournament_id=? AND s.stage_order>1
+                    """)) {
+                query.setString(1, tournamentId);
+                try (ResultSet rows = query.executeQuery()) {
+                    if (rows.next()) throw new IllegalStateException("Stage sau đã có lịch. Hãy mở khóa stage trước.");
+                }
+            }
+            try (PreparedStatement clear = conn.prepareStatement("UPDATE tournaments SET stage2_teams=NULL WHERE id=?")) {
+                clear.setString(1, tournamentId);
+                clear.executeUpdate();
+            }
+        }
+        try (PreparedStatement delete = conn.prepareStatement("""
+                DELETE m FROM matches m LEFT JOIN tournament_stages s ON s.id=m.stage_id
+                WHERE m.tournament_id=? AND COALESCE(s.stage_order,1)=? AND m.round_number>?
+                  AND m.bracket_type='SWISS'
+                """)) {
+            delete.setString(1, tournamentId);
+            delete.setInt(2, stageOrder);
+            delete.setInt(3, round);
+            delete.executeUpdate();
+        }
     }
 
     public boolean batchSyncMatches(String tournamentId, int stageOrder, String matchesJson) {

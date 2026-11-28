@@ -170,22 +170,8 @@
     var wScoreVal = getQuickModeWinScore(cardNode, m.roundIndex, m.recordPool);
     var lScoreVal = (wScoreVal > 0) ? Math.floor(Math.random() * wScoreVal) : 0;
 
-    if (isT2) {
-      m.team1Score = lScoreVal;
-      m.team2Score = wScoreVal;
-      m.winnerId = 'team2';
-    } else {
-      m.team1Score = wScoreVal;
-      m.team2Score = lScoreVal;
-      m.winnerId = 'team1';
-    }
-    m.status = 'COMPLETED';
-
-    // CASCADING RESET: Invalidate all future rounds beyond this match's round!
-    invalidateFutureRounds(m.roundIndex);
-
-    saveSwissMatches();
-    renderCurrentView();
+    saveSwissMatchResult(m, isT2 ? lScoreVal : wScoreVal, isT2 ? wScoreVal : lScoreVal,
+      isT2 ? 'team2' : 'team1');
   }, true);
 
   // Auto Generate Next Round when all matches in current round are completed!
@@ -758,6 +744,31 @@
       checkSwissStageCompletion();
       syncSwissMatchesToDB(true);
     } catch (e) {}
+  }
+
+  function saveSwissMatchResult(match, score1, score2, winner) {
+    if (tournamentId === 'demo') {
+      var oldWinner = match.team1Score > match.team2Score ? 'team1' : 'team2';
+      if (match.status === 'COMPLETED' && oldWinner !== winner) invalidateFutureRounds(match.roundIndex);
+      Object.assign(match, {team1Score: score1, team2Score: score2, winnerId: winner, status: 'COMPLETED'});
+      renderCurrentView();
+      return;
+    }
+    var stage = new URLSearchParams(window.location.search).get('stage') === '2' ? 2 : 1;
+    var body = new URLSearchParams({ action: 'updateMatch', tournamentId: tournamentId, stage: stage,
+      matchId: match.matchKey, score1: score1, score2: score2, winner: winner,
+      team1Name: match.team1.name || match.team1, team2Name: match.team2.name || match.team2 });
+    pendingSwissSave = pendingSwissSave.catch(function () {}).then(async function () {
+      var response = await fetch((window.swissContextPath || '') + '/api/match-update', {method:'POST', body:body});
+      var data = await response.json();
+      if (!response.ok || data.status !== 'success') throw new Error(data.message || 'Không lưu được kết quả Swiss.');
+      swissSaveFailed = false;
+      hydrateSwissMatches(data.matchesData);
+    }).catch(async function (error) {
+      swissSaveFailed = true;
+      await reloadPersistedSwissMatches();
+      alert(error.message);
+    });
   }
 
   function syncSwissMatchesToDB(isUpdateOnly) {
@@ -1421,22 +1432,8 @@
       var lScoreVal = (wScoreVal > 0) ? Math.floor(Math.random() * wScoreVal) : 0;
 
       // Quick Mode Winner Score = n, Loser Score = random in [0, n-1]
-      if (targetTeam === 'team1') {
-        m.team1Score = wScoreVal;
-        m.team2Score = lScoreVal;
-        m.winnerId = 'team1';
-      } else {
-        m.team1Score = lScoreVal;
-        m.team2Score = wScoreVal;
-        m.winnerId = 'team2';
-      }
-      m.status = 'COMPLETED';
-
-      // CASCADING RESET: Invalidate all future rounds beyond this match's round!
-      invalidateFutureRounds(m.roundIndex);
-
-      saveSwissMatches();
-      renderCurrentView();
+      saveSwissMatchResult(m, targetTeam === 'team1' ? wScoreVal : lScoreVal,
+        targetTeam === 'team1' ? lScoreVal : wScoreVal, targetTeam);
       return;
     }
 
@@ -1485,16 +1482,7 @@
 
       var winSide = res.winner || ((s1 > s2) ? 'team1' : ((s2 > s1) ? 'team2' : 'team1'));
 
-      m.team1Score = s1;
-      m.team2Score = s2;
-      m.winnerId = winSide;
-      m.status = 'COMPLETED';
-
-      // CASCADING RESET: Invalidate all future rounds beyond this match's round!
-      invalidateFutureRounds(m.roundIndex);
-
-      saveSwissMatches();
-      renderCurrentView();
+      saveSwissMatchResult(m, s1, s2, winSide);
 
     });
   }
@@ -1502,23 +1490,18 @@
   // Listen for custom tourmaMatchUpdated events
   document.addEventListener('tourmaMatchUpdated', function (e) {
     var detail = e.detail;
-    if (!detail || !detail.matchId) return;
+    if (!detail || !detail.matchId || detail.handledByCallback) return;
     var m = matchesMap[detail.matchId];
     if (m) {
       var s1 = (detail.team1Score !== undefined && detail.team1Score !== '') ? parseInt(detail.team1Score, 10) : m.team1Score;
       var s2 = (detail.team2Score !== undefined && detail.team2Score !== '') ? parseInt(detail.team2Score, 10) : m.team2Score;
-      m.team1Score = s1;
-      m.team2Score = s2;
-      m.winnerId = detail.winner || ((s1 > s2) ? 'team1' : (s2 > s1 ? 'team2' : m.winnerId));
-      m.status = detail.status || 'COMPLETED';
-      invalidateFutureRounds(m.roundIndex);
-      saveSwissMatches();
-      renderCurrentView();
+      saveSwissMatchResult(m, s1, s2, detail.winner || (s1 > s2 ? 'team1' : 'team2'));
     }
   });
 
   // Export Swiss Engine to window
   window.TourmaSwiss = {
+    replaceMatchResults: hydrateSwissMatches,
     tournamentId: tournamentId,
     init: initSwissEngine,
     currentStage: new URLSearchParams(window.location.search).get('stage') === '2' ? 2 : 1,
@@ -1560,20 +1543,9 @@
       var wScoreVal = (customScore && Number(customScore) > 0) ? Number(customScore) : 1;
       var lScoreVal = (wScoreVal > 0) ? Math.floor(Math.random() * wScoreVal) : 0;
 
-      if (winnerTeamNum === 2) {
-        m.team1Score = lScoreVal;
-        m.team2Score = wScoreVal;
-        m.winnerId = 'team2';
-      } else {
-        m.team1Score = wScoreVal;
-        m.team2Score = lScoreVal;
-        m.winnerId = 'team1';
-      }
-      m.status = 'COMPLETED';
-
-      invalidateFutureRounds(m.roundIndex);
-      saveSwissMatches();
-      renderCurrentView();
+      var secondWon = winnerTeamNum === 2;
+      saveSwissMatchResult(m, secondWon ? lScoreVal : wScoreVal, secondWon ? wScoreVal : lScoreVal,
+        secondWon ? 'team2' : 'team1');
     }
   };
 

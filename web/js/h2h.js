@@ -150,19 +150,21 @@
             var locked = window.TourmaScoreModal.isLocked(id);
             var resetButton = actionButton(matchLine, '↺', 'Reset kết quả trận', async function (button) {
                 if (!resetMatchId || window.TourmaScoreModal.isLocked(id)
-                        || !window.confirm('Reset kết quả trận ' + first + ' – ' + second + '?')) return;
+                        || !window.confirm('Reset kết quả trận ' + first + ' – ' + second
+                            + '? Các trận phụ thuộc cũng sẽ được reset nếu có.')) return;
                 button.disabled = true;
                 button.classList.add('is-saving');
                 try {
                     var response = await fetch(dialog.dataset.resetEndpoint, {
                         method: 'POST',
-                        body: new URLSearchParams({ action: 'resetFixtureResult', tournamentId: id, matchId: resetMatchId })
+                        body: new URLSearchParams({ action: 'resetFixtureResult', tournamentId: id,
+                            matchId: resetMatchId, team1Name: first, team2Name: second })
                     });
                     var result = await response.json();
                     if (!response.ok || result.status !== 'success') {
                         throw new Error(result.message || 'Không reset được kết quả trận.');
                     }
-                    window.location.reload();
+                    replaceMatchResults(result.format, result.matchesData);
                 } catch (error) {
                     window.alert(error.message || 'Không reset được kết quả trận.');
                     button.disabled = window.TourmaScoreModal.isLocked(id);
@@ -174,6 +176,31 @@
             else if (!resetMatchId) resetButton.title = 'Trận chưa có kết quả để reset';
         }
     };
+
+    function replaceMatchResults(format, matches) {
+        var engines = {
+            SINGLE_ELIMINATION: window.SingleEliminationEngine,
+            MAIN: window.SingleEliminationEngine,
+            THIRD_PLACE: window.SingleEliminationEngine,
+            DOUBLE_ELIMINATION: window.TourmaDoubleElimination,
+            GSL: window.TourmaGSL,
+            ROUND_ROBIN: window.TourmaRoundRobin,
+            GROUP_STAGE: window.TourmaGroupStage,
+            SWISS: window.TourmaSwiss,
+            SWISS_LITE: window.TourmaSwiss
+        };
+        var engine = engines[format];
+        if (!engine || !Array.isArray(matches) || !matches.length) {
+            throw new Error('Đã reset kết quả nhưng chưa tải được lịch đấu mới.');
+        }
+        if (engine.replaceMatchResults) {
+            engine.replaceMatchResults(matches);
+        } else {
+            engine.hydrateBracketModel(matches);
+            engine.render();
+            if (engine === window.TourmaRoundRobin) engine.checkTournamentCompletion();
+        }
+    }
 
     function actionButton(line, label, description, handler) {
         var button = document.createElement('button');

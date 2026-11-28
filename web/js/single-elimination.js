@@ -933,6 +933,9 @@
             var t1Name = (m.team1 && m.team1.name) ? m.team1.name : '';
             var t2Name = (m.team2 && m.team2.name) ? m.team2.name : '';
 
+            var previousWinner = this.getMatchWinner(m);
+            var nextWinner = resolvedWinner === 'team1' ? m.team1 : m.team2;
+            var winnerChanged = previousWinner !== nextWinner;
             // Instant optimistic UI update so Quick Mode responds immediately
             m.team1 = m.team1 || { name: t1Name };
             m.team2 = m.team2 || { name: t2Name };
@@ -945,7 +948,7 @@
             var winnerName = winnerObj ? winnerObj.name : (resolvedWinner === 'team1' ? t1Name : t2Name);
             var winnerSeed = winnerObj ? winnerObj.seed : (resolvedWinner === 'team1' ? (m.team1 ? m.team1.seed : '') : (m.team2 ? m.team2.seed : ''));
 
-            if (m.nextMatchId) {
+            if (winnerChanged && m.nextMatchId) {
                 var nextM = this.findMatch(m.nextMatchId);
                 if (nextM) {
                     var isSlot2 = (m.nextMatchSlot === 2 || m.nextMatchSlot === '2' || m.nextMatchSlot === 'SLOT_2');
@@ -961,7 +964,7 @@
                 }
             }
 
-            this.propagateAllWinners();
+            if (winnerChanged) this.propagateAllWinners();
             this.render();
 
             var payload = {
@@ -988,6 +991,15 @@
                 .then(function (res) { return res.json(); })
                 .then(function (data) {
                     if (data && data.status === 'success') {
+                        if (data.resetDependants) {
+                            if (!Array.isArray(data.matchesData) || !data.matchesData.length) {
+                                alert('Đã lưu kết quả nhưng chưa tải được nhánh đấu mới.');
+                                return;
+                            }
+                            self.hydrateBracketModel(data.matchesData);
+                            self.render();
+                            return;
+                        }
                         self.checkTournamentCompletion();
                     } else {
                         console.error('[SingleEliminationEngine] Error response:', data);

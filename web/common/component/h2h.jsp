@@ -31,4 +31,4 @@
         </div>
     </div>
 </dialog>
-<script src="${pageContext.request.contextPath}/js/h2h.js?v=11"></script>
+<script src="${pageContext.request.contextPath}/js/h2h.js?v=13"></script>
