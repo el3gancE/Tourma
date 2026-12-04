@@ -107,7 +107,7 @@
 }
 .h2h-match-line > .h2h-trigger:hover,
 .ui-page .se-main .h2h-match-line > .h2h-trigger:hover { color: var(--ui-accent); text-decoration: underline; }
-.h2h-match-line > .h2h-trigger::before { content: '·'; margin-inline-end: 5px; color: var(--ui-muted); }
+.h2h-match-line > .h2h-trigger::before { content: '\00B7'; margin-inline-end: 5px; color: var(--ui-muted); }
 .h2h-info-icon {
     display: inline-grid;
     place-items: center;
