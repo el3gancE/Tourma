@@ -1,2 +1,9 @@
 /* Shared tournament screen layout, also used by DE. */
 @import url('tournament-screen.css?v=1');
+.league-cup-page :is(.bracket-node-card .bracket-seed-badge, .match-card-item .match-list-seed) {
+    display: none;
+}
+
+.league-cup-page .match-card-item .match-card-versus {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}

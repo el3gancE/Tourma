@@ -121,6 +121,17 @@ public class MatchUpdateServlet extends HttpServlet {
                 return;
             }
 
+            if ("resetFixtureResult".equals(action)) {
+                try {
+                    out.print(resetFixtureResult(tournamentId, params.get("matchId"),
+                            params.get("team1Name"), params.get("team2Name")));
+                } catch (IllegalStateException error) {
+                    response.setStatus(HttpServletResponse.SC_CONFLICT);
+                    out.print(SetupJson.encode(Map.of("status", "error", "message", error.getMessage())));
+                }
+                return;
+            }
+
             if ("resetMatch".equalsIgnoreCase(action)) {
                 String matchId = params.get("matchId");
                 if (matchId == null) matchId = params.get("id");
@@ -180,6 +191,8 @@ public class MatchUpdateServlet extends HttpServlet {
             if (result.success) {
                 out.print("{"
                         + "\"status\":\"success\","
+                        + "\"resetDependants\":" + result.resetDependants + ","
+                        + "\"winnerChanged\":" + result.winnerChanged + ","
                         + "\"message\":\"Cập nhật kết quả thành công!\","
                         + "\"matchId\":\"" + escapeJson(result.matchId) + "\","
                         + "\"winnerId\":\"" + escapeJson(result.winnerId != null ? result.winnerId : "") + "\","
@@ -203,6 +216,8 @@ public class MatchUpdateServlet extends HttpServlet {
 
     public static class MatchUpdateResult {
         public boolean success;
+        public boolean resetDependants;
+        public boolean winnerChanged;
         public String errorMessage = "";
         public String matchId = "";
         public String winnerId = null;
@@ -279,9 +294,9 @@ public class MatchUpdateServlet extends HttpServlet {
         if (activeFormat != null && activeFormat.toUpperCase().contains("SWISS")) {
             dao.SwissSystemDAO swiss = new dao.SwissSystemDAO();
             res.success = score1 != null && score2 != null
-                    && swiss.saveMatchScore(tournamentId,currentStage,matchId,score1,score2,winnerFlag);
+                    && swiss.saveMatchScore(tournamentId,currentStage,matchId,score1,score2,winnerFlag,team1Name,team2Name);
             res.matchId=matchId;
-            res.errorMessage = res.success ? "" : "Không thể sửa kết quả Swiss: kiểm tra khóa stage, tỷ số và các vòng sau đã thi đấu.";
+            res.errorMessage = res.success ? "" : "Không thể sửa kết quả Swiss. Hãy kiểm tra tỷ số và trạng thái khóa stage.";
             res.matchesJson=swiss.getMatchesJsonForFrontend(tournamentId,currentStage);
             return res;
         }
@@ -524,6 +539,8 @@ public class MatchUpdateServlet extends HttpServlet {
             }
 
             boolean isDoubleElimination = false;
+            boolean linkedFormat = false;
+            String matchFormat = null;
             int resolvedStageOrder = 1;
             String previousWinner = null;
             String currentTourneyStatus = null;
@@ -535,14 +552,39 @@ public class MatchUpdateServlet extends HttpServlet {
                     }
                 }
             }
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT m.winner_id, s.format, s.stage_order FROM matches m WITH (UPDLOCK, HOLDLOCK) LEFT JOIN tournament_stages s ON s.id = m.stage_id AND s.tournament_id = m.tournament_id WHERE m.id = ? AND m.tournament_id = ?")) {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT COALESCE(m.winner_id, CASE
+                               WHEN m.status IN ('FINISHED','COMPLETED','DONE') THEN
+                                   CASE WHEN m.score1 > m.score2 THEN m.team1_id
+                                        WHEN m.score2 > m.score1 THEN m.team2_id
+                                        WHEN m.penalty1 > m.penalty2 THEN m.team1_id
+                                        WHEN m.penalty2 > m.penalty1 THEN m.team2_id END END),
+                           COALESCE(s.format,m.bracket_type), s.stage_order, m.stage_id,
+                           a.raw_name, b.raw_name, m.team1_id, m.team2_id
+                    FROM matches m WITH (UPDLOCK,HOLDLOCK)
+                    LEFT JOIN tournament_stages s ON s.id=m.stage_id AND s.tournament_id=m.tournament_id
+                    LEFT JOIN teams a ON a.id=m.team1_id
+                    LEFT JOIN teams b ON b.id=m.team2_id
+                    WHERE m.id=? AND m.tournament_id=?
+                    """)) {
                 ps.setString(1, dbMatchId); ps.setString(2, resolvedTourneyId);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         previousWinner = rs.getString(1);
-                        isDoubleElimination = "DOUBLE_ELIMINATION".equalsIgnoreCase(rs.getString(2));
+                        String format = rs.getString(2);
+                        matchFormat = format;
+                        isDoubleElimination = "DOUBLE_ELIMINATION".equalsIgnoreCase(format);
+                        linkedFormat = isDoubleElimination || "GSL".equalsIgnoreCase(format)
+                                || "SINGLE_ELIMINATION".equalsIgnoreCase(format)
+                                || "MAIN".equalsIgnoreCase(format) || "THIRD_PLACE".equalsIgnoreCase(format);
                         if (rs.getObject(3) != null) resolvedStageOrder = rs.getInt(3);
+                        stageId = rs.getString(4);
+                        if (linkedFormat && (team1Id == null || team2Id == null
+                                || !team1Id.equals(rs.getString(7)) || !team2Id.equals(rs.getString(8))
+                                || (team1Name != null && !team1Name.trim().equalsIgnoreCase(rs.getString(5)))
+                                || (team2Name != null && !team2Name.trim().equalsIgnoreCase(rs.getString(6))))) {
+                            throw new IllegalStateException("Hai đội trong trận đã thay đổi. Vui lòng tải lại trang.");
+                        }
                     } else {
                         throw new IllegalStateException("Trận đấu đã thay đổi. Vui lòng tải lại trang.");
                     }
@@ -555,8 +597,10 @@ public class MatchUpdateServlet extends HttpServlet {
             if (isDoubleElimination && (team1Id == null || team2Id == null || team1Id.equals(team2Id) || winnerId == null)) {
                 throw new IllegalStateException("Trận DE cần đủ hai đội và một đội thắng hợp lệ.");
             }
-            if (isDoubleElimination && previousWinner != null && !java.util.Objects.equals(previousWinner, winnerId)) {
-                new dao.DoubleEliminationDAO().assertResultChangeAllowed(conn, resolvedTourneyId, stageId, dbMatchId);
+            boolean winnerChanged = !java.util.Objects.equals(previousWinner, winnerId);
+            boolean resetDependants = linkedFormat && previousWinner != null && winnerChanged;
+            if (resetDependants) {
+                dao.DoubleEliminationDAO.resetLinkedMatches(conn, resolvedTourneyId, stageId, dbMatchId);
             }
 
             // 4. Update match in matches table
@@ -581,7 +625,7 @@ public class MatchUpdateServlet extends HttpServlet {
             }
 
             // 5. Advance Winner to next_match_id (Exact Match Priority!)
-            if (winnerId != null && nextMatchId != null && !nextMatchId.trim().isEmpty() && resolvedTourneyId != null) {
+            if ((!linkedFormat || winnerChanged) && winnerId != null && nextMatchId != null && !nextMatchId.trim().isEmpty() && resolvedTourneyId != null) {
                 String nextClean = nextMatchId.trim();
                 String slotCol = ("SLOT_2".equalsIgnoreCase(nextSlot) || "2".equals(nextSlot)) ? "team2_id" : "team1_id";
                 String otherSlotCol = slotCol.equals("team1_id") ? "team2_id" : "team1_id";
@@ -617,7 +661,7 @@ public class MatchUpdateServlet extends HttpServlet {
             }
 
             // 6. Advance Loser to loser_next_match_id (Double Elimination Lower Bracket Drop - Exact Match Priority!)
-            if (loserId != null && loserNextMatchId != null && !loserNextMatchId.trim().isEmpty() && resolvedTourneyId != null) {
+            if ((!linkedFormat || winnerChanged) && loserId != null && loserNextMatchId != null && !loserNextMatchId.trim().isEmpty() && resolvedTourneyId != null) {
                 String dropClean = loserNextMatchId.trim();
                 String slotCol = ("SLOT_2".equalsIgnoreCase(loserNextSlot) || "2".equals(loserNextSlot)) ? "team2_id" : "team1_id";
                 String otherSlotCol = slotCol.equals("team1_id") ? "team2_id" : "team1_id";
@@ -672,6 +716,8 @@ public class MatchUpdateServlet extends HttpServlet {
             conn.commit();
 
             res.success = true;
+            res.resetDependants = resetDependants;
+            res.winnerChanged = winnerChanged;
             res.matchId = dbMatchId;
             res.winnerId = winnerId;
             res.winnerName = winnerName;
@@ -685,9 +731,9 @@ public class MatchUpdateServlet extends HttpServlet {
             RollingWindowPointService.clearAllCaches();
             TournamentDAO.clearTournamentCaches();
 
-            if (isDoubleElimination) {
+            if (isDoubleElimination || resetDependants) {
                 try {
-                    res.matchesJson = new dao.DoubleEliminationDAO().getMatchesJsonForFrontend(resolvedTourneyId, resolvedStageOrder, true);
+                    res.matchesJson = fixtureSnapshot(resolvedTourneyId, resolvedStageOrder, matchFormat);
                 } catch (Exception ignore) {}
             }
 
@@ -706,6 +752,101 @@ public class MatchUpdateServlet extends HttpServlet {
     /**
      * Resets a match: clears score, winner, loser and resets status to PENDING/READY.
      */
+    private String resetFixtureResult(String tournamentId, String matchId, String team1Name, String team2Name) throws Exception {
+        if (tournamentId == null || matchId == null || matchId.isBlank()) {
+            throw new IllegalStateException("Không tìm thấy trận đấu.");
+        }
+        String format;
+        int stage;
+        try (Connection conn = new DBContext().getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement lock = conn.prepareStatement(
+                        "SELECT id FROM dbo.tournaments WITH (UPDLOCK,HOLDLOCK) WHERE id=?")) {
+                    lock.setString(1, tournamentId);
+                    try (ResultSet row = lock.executeQuery()) {
+                        if (!row.next()) throw new IllegalStateException("Không tìm thấy giải đấu.");
+                    }
+                }
+                if (dao.LeagueSeasonResultDAO.isClosedTournament(conn, tournamentId)) {
+                    throw new IllegalStateException("Mùa League đã chốt.");
+                }
+                String groupId;
+                String stageId;
+                int round;
+                try (PreparedStatement query = conn.prepareStatement("""
+                        SELECT COALESCE(s.stage_order, 1), m.group_id, m.stage_id, m.round_number,
+                               COALESCE(s.format, m.bracket_type) AS format, a.raw_name, b.raw_name
+                        FROM dbo.matches m
+                        LEFT JOIN dbo.tournament_stages s ON s.id=m.stage_id AND s.tournament_id=m.tournament_id
+                        JOIN dbo.teams a ON a.id=m.team1_id
+                        JOIN dbo.teams b ON b.id=m.team2_id
+                        WHERE m.id=? AND m.tournament_id=? AND ISNULL(m.is_bye,0)=0
+                          AND m.team1_id IS NOT NULL AND m.team2_id IS NOT NULL
+                          AND m.status IN ('COMPLETED','FINISHED','DONE')
+                          AND m.score1 IS NOT NULL AND m.score2 IS NOT NULL
+                          AND (s.format IN ('SINGLE_ELIMINATION','DOUBLE_ELIMINATION','ROUND_ROBIN',
+                                            'GROUP_STAGE','GSL','SWISS','SWISS_LITE')
+                            OR (m.stage_id IS NULL AND m.bracket_type IN ('MAIN','ROUND_ROBIN','THIRD_PLACE','SWISS')))
+                        """)) {
+                    query.setString(1, matchId);
+                    query.setString(2, tournamentId);
+                    try (ResultSet row = query.executeQuery()) {
+                        if (!row.next()) throw new IllegalStateException("Không tìm thấy kết quả trận có thể reset.");
+                        if ((team1Name != null && !team1Name.trim().equalsIgnoreCase(row.getString(6)))
+                                || (team2Name != null && !team2Name.trim().equalsIgnoreCase(row.getString(7)))) {
+                            throw new IllegalStateException("Hai đội trong trận đã thay đổi. Vui lòng tải lại trang.");
+                        }
+                        stage = row.getInt(1);
+                        groupId = row.getString(2);
+                        stageId = row.getString(3);
+                        round = row.getInt(4);
+                        format = row.getString(5);
+                    }
+                }
+                TournamentDAO.assertStageEditable(conn, tournamentId, stage);
+                if ("DOUBLE_ELIMINATION".equals(format)) {
+                    new dao.DoubleEliminationDAO().resetMatchAndDependants(conn, tournamentId, stageId, matchId);
+                } else {
+                    if (format.startsWith("SWISS")) {
+                        dao.SwissSystemDAO.invalidateLaterRounds(conn, tournamentId, stage, round);
+                    } else if ("SINGLE_ELIMINATION".equals(format) || "GSL".equals(format)
+                            || "MAIN".equals(format) || "THIRD_PLACE".equals(format)) {
+                        dao.DoubleEliminationDAO.resetLinkedMatches(conn, tournamentId, stageId, matchId);
+                    }
+                    try (PreparedStatement clear = conn.prepareStatement("""
+                            UPDATE dbo.matches SET score1=NULL, score2=NULL, penalty1=NULL, penalty2=NULL,
+                                winner_id=NULL, loser_id=NULL, status='READY' WHERE id=? AND tournament_id=?
+                            """)) {
+                        clear.setString(1, matchId);
+                        clear.setString(2, tournamentId);
+                        clear.executeUpdate();
+                    }
+                    if ("GROUP_STAGE".equals(format)) recalculateGroupStandings(conn, groupId);
+                }
+                conn.commit();
+            } catch (Exception error) {
+                conn.rollback();
+                throw error;
+            }
+        }
+        RollingWindowPointService.clearAllCaches();
+        return "{\"status\":\"success\",\"format\":" + SetupJson.encode(format)
+                + ",\"matchesData\":" + fixtureSnapshot(tournamentId, stage, format) + "}";
+    }
+
+    private String fixtureSnapshot(String tournamentId, int stage, String format) {
+        return switch (format) {
+            case "DOUBLE_ELIMINATION" -> new dao.DoubleEliminationDAO()
+                    .getMatchesJsonForFrontend(tournamentId, stage, true);
+            case "GSL" -> new dao.GSLStageDAO().getMatchesJsonForFrontend(tournamentId, stage);
+            case "SWISS", "SWISS_LITE" -> new dao.SwissSystemDAO().getMatchesJsonForFrontend(tournamentId, stage);
+            case "ROUND_ROBIN" -> new dao.RoundRobinDAO().getMatchesJsonForFrontend(tournamentId, stage);
+            case "GROUP_STAGE" -> new dao.GroupStageDAO().getMatchesJsonForFrontend(tournamentId, stage);
+            default -> new dao.SingleEliminationDAO().getMatchesJsonForFrontend(tournamentId, stage);
+        };
+    }
+
     public boolean handleResetMatch(String tournamentId, String matchId) {
         int maxRetries = 5;
         for (int attempt = 1; attempt <= maxRetries; attempt++) {
@@ -1079,78 +1220,82 @@ public class MatchUpdateServlet extends HttpServlet {
      * Recalculates stats and standings for all teams in a group based on finished matches.
      */
     public static void updateGroupTableStandings(Connection conn, String groupId) {
-        if (groupId == null || groupId.trim().isEmpty()) return;
         try {
-            // Check if group_teams table actually has rows for this groupId
-            String checkSql = "SELECT TOP 1 1 FROM group_teams WITH (NOLOCK) WHERE group_id = ?";
-            try (PreparedStatement psCheck = conn.prepareStatement(checkSql)) {
-                psCheck.setString(1, groupId.trim());
-                try (ResultSet rsCheck = psCheck.executeQuery()) {
-                    if (!rsCheck.next()) {
-                        return; // Not a group table (e.g. GSL bracket), skip to avoid locking!
-                    }
-                }
-            }
-
-            // Recalculate stats for each group_team
-            String calcSql = "UPDATE gt SET "
-                    + "gt.matches_played = ISNULL(stats.mp, 0), "
-                    + "gt.wins = ISNULL(stats.w, 0), "
-                    + "gt.draws = ISNULL(stats.d, 0), "
-                    + "gt.losses = ISNULL(stats.l, 0), "
-                    + "gt.goals_scored = ISNULL(stats.gf, 0), "
-                    + "gt.goals_conceded = ISNULL(stats.ga, 0), "
-                    + "gt.goal_difference = ISNULL(stats.gf, 0) - ISNULL(stats.ga, 0), "
-                    + "gt.points = ISNULL(stats.pts, 0) "
-                    + "FROM group_teams gt "
-                    + "LEFT JOIN ("
-                    + "  SELECT t_id, "
-                    + "         COUNT(*) AS mp, "
-                    + "         SUM(CASE WHEN is_win = 1 THEN 1 ELSE 0 END) AS w, "
-                    + "         SUM(CASE WHEN is_draw = 1 THEN 1 ELSE 0 END) AS d, "
-                    + "         SUM(CASE WHEN is_loss = 1 THEN 1 ELSE 0 END) AS l, "
-                    + "         SUM(gf) AS gf, "
-                    + "         SUM(ga) AS ga, "
-                    + "         SUM(CASE WHEN is_win = 1 THEN 3 WHEN is_draw = 1 THEN 1 ELSE 0 END) AS pts "
-                    + "  FROM ("
-                    + "    SELECT team1_id AS t_id, score1 AS gf, score2 AS ga, "
-                    + "           CASE WHEN score1 > score2 THEN 1 ELSE 0 END AS is_win, "
-                    + "           CASE WHEN score1 = score2 THEN 1 ELSE 0 END AS is_draw, "
-                    + "           CASE WHEN score1 < score2 THEN 1 ELSE 0 END AS is_loss "
-                    + "    FROM matches WITH (NOLOCK) WHERE group_id = ? AND status = 'FINISHED' AND score1 IS NOT NULL AND score2 IS NOT NULL "
-                    + "    UNION ALL "
-                    + "    SELECT team2_id AS t_id, score2 AS gf, score1 AS ga, "
-                    + "           CASE WHEN score2 > score1 THEN 1 ELSE 0 END AS is_win, "
-                    + "           CASE WHEN score2 = score1 THEN 1 ELSE 0 END AS is_draw, "
-                    + "           CASE WHEN score2 < score1 THEN 1 ELSE 0 END AS is_loss "
-                    + "    FROM matches WITH (NOLOCK) WHERE group_id = ? AND status = 'FINISHED' AND score1 IS NOT NULL AND score2 IS NOT NULL "
-                    + "  ) sub GROUP BY t_id"
-                    + ") stats ON gt.team_id = stats.t_id "
-                    + "WHERE gt.group_id = ?";
-
-            try (PreparedStatement psCalc = conn.prepareStatement(calcSql)) {
-                psCalc.setString(1, groupId);
-                psCalc.setString(2, groupId);
-                psCalc.setString(3, groupId);
-                psCalc.executeUpdate();
-            }
-
-            // Update rank_in_group based on points, goal_difference, goals_scored
-            String rankSql = "WITH RankedGroup AS ("
-                    + "  SELECT id, ROW_NUMBER() OVER ("
-                    + "    ORDER BY points DESC, goal_difference DESC, goals_scored DESC, seed_in_group ASC"
-                    + "  ) AS new_rank "
-                    + "  FROM group_teams WHERE group_id = ?"
-                    + ") "
-                    + "UPDATE gt SET gt.rank_in_group = rg.new_rank "
-                    + "FROM group_teams gt JOIN RankedGroup rg ON gt.id = rg.id";
-
-            try (PreparedStatement psRank = conn.prepareStatement(rankSql)) {
-                psRank.setString(1, groupId);
-                psRank.executeUpdate();
-            }
+            recalculateGroupStandings(conn, groupId);
         } catch (Exception e) {
             System.err.println("[MatchUpdateServlet] updateGroupTableStandings error: " + e.getMessage());
+        }
+    }
+
+    private static void recalculateGroupStandings(Connection conn, String groupId) throws java.sql.SQLException {
+        if (groupId == null || groupId.trim().isEmpty()) return;
+        // Check if group_teams table actually has rows for this groupId
+        String checkSql = "SELECT TOP 1 1 FROM group_teams WITH (NOLOCK) WHERE group_id = ?";
+        try (PreparedStatement psCheck = conn.prepareStatement(checkSql)) {
+            psCheck.setString(1, groupId.trim());
+            try (ResultSet rsCheck = psCheck.executeQuery()) {
+                if (!rsCheck.next()) {
+                    return; // Not a group table (e.g. GSL bracket), skip to avoid locking!
+                }
+            }
+        }
+
+        // Recalculate stats for each group_team
+        String calcSql = "UPDATE gt SET "
+                + "gt.matches_played = ISNULL(stats.mp, 0), "
+                + "gt.wins = ISNULL(stats.w, 0), "
+                + "gt.draws = ISNULL(stats.d, 0), "
+                + "gt.losses = ISNULL(stats.l, 0), "
+                + "gt.goals_scored = ISNULL(stats.gf, 0), "
+                + "gt.goals_conceded = ISNULL(stats.ga, 0), "
+                + "gt.goal_difference = ISNULL(stats.gf, 0) - ISNULL(stats.ga, 0), "
+                + "gt.points = ISNULL(stats.pts, 0) "
+                + "FROM group_teams gt "
+                + "LEFT JOIN ("
+                + "  SELECT t_id, "
+                + "         COUNT(*) AS mp, "
+                + "         SUM(CASE WHEN is_win = 1 THEN 1 ELSE 0 END) AS w, "
+                + "         SUM(CASE WHEN is_draw = 1 THEN 1 ELSE 0 END) AS d, "
+                + "         SUM(CASE WHEN is_loss = 1 THEN 1 ELSE 0 END) AS l, "
+                + "         SUM(gf) AS gf, "
+                + "         SUM(ga) AS ga, "
+                + "         SUM(CASE WHEN is_win = 1 THEN 3 WHEN is_draw = 1 THEN 1 ELSE 0 END) AS pts "
+                + "  FROM ("
+                + "    SELECT team1_id AS t_id, score1 AS gf, score2 AS ga, "
+                + "           CASE WHEN score1 > score2 THEN 1 ELSE 0 END AS is_win, "
+                + "           CASE WHEN score1 = score2 THEN 1 ELSE 0 END AS is_draw, "
+                + "           CASE WHEN score1 < score2 THEN 1 ELSE 0 END AS is_loss "
+                + "    FROM matches WITH (NOLOCK) WHERE group_id = ? AND status = 'FINISHED' AND score1 IS NOT NULL AND score2 IS NOT NULL "
+                + "    UNION ALL "
+                + "    SELECT team2_id AS t_id, score2 AS gf, score1 AS ga, "
+                + "           CASE WHEN score2 > score1 THEN 1 ELSE 0 END AS is_win, "
+                + "           CASE WHEN score2 = score1 THEN 1 ELSE 0 END AS is_draw, "
+                + "           CASE WHEN score2 < score1 THEN 1 ELSE 0 END AS is_loss "
+                + "    FROM matches WITH (NOLOCK) WHERE group_id = ? AND status = 'FINISHED' AND score1 IS NOT NULL AND score2 IS NOT NULL "
+                + "  ) sub GROUP BY t_id"
+                + ") stats ON gt.team_id = stats.t_id "
+                + "WHERE gt.group_id = ?";
+
+        try (PreparedStatement psCalc = conn.prepareStatement(calcSql)) {
+            psCalc.setString(1, groupId);
+            psCalc.setString(2, groupId);
+            psCalc.setString(3, groupId);
+            psCalc.executeUpdate();
+        }
+
+        // Update rank_in_group based on points, goal_difference, goals_scored
+        String rankSql = "WITH RankedGroup AS ("
+                + "  SELECT id, ROW_NUMBER() OVER ("
+                + "    ORDER BY points DESC, goal_difference DESC, goals_scored DESC, seed_in_group ASC"
+                + "  ) AS new_rank "
+                + "  FROM group_teams WHERE group_id = ?"
+                + ") "
+                + "UPDATE gt SET gt.rank_in_group = rg.new_rank "
+                + "FROM group_teams gt JOIN RankedGroup rg ON gt.id = rg.id";
+
+        try (PreparedStatement psRank = conn.prepareStatement(rankSql)) {
+            psRank.setString(1, groupId);
+            psRank.executeUpdate();
         }
     }
 

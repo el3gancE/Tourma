@@ -14,7 +14,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import model.Series;
 
-@WebServlet(name = "LeagueDashboardServlet", urlPatterns = {"/league/dashboard", "/league/season/dashboard"})
+@WebServlet(name = "LeagueDashboardServlet", urlPatterns = {
+    "/league/dashboard", "/league/season/dashboard", "/league/season/stats"
+})
 public class LeagueDashboardServlet extends HttpServlet {
 
     @Override
@@ -27,6 +29,7 @@ public class LeagueDashboardServlet extends HttpServlet {
         }
 
         request.setAttribute("leagueSeries", series);
+        boolean seasonStats = "/league/season/stats".equals(request.getServletPath());
         try {
             LeagueSeasonDAO seasons = new LeagueSeasonDAO();
             LeagueSeasonResultDAO results = new LeagueSeasonResultDAO();
@@ -34,7 +37,7 @@ public class LeagueDashboardServlet extends HttpServlet {
             request.setAttribute("leagueSeasons", seasonList);
             if (!seasonList.isEmpty()) request.setAttribute("leagueLatestSeason", seasonList.get(0));
             String reviewId = request.getParameter("reviewSeason");
-            if (reviewId != null && !reviewId.isBlank()) {
+            if (!seasonStats && reviewId != null && !reviewId.isBlank()) {
                 var review = results.review(series.getId(), reviewId);
                 request.setAttribute("leagueReviewName", review.name());
                 request.setAttribute("leagueReviewClosed", review.closed());
@@ -46,12 +49,29 @@ public class LeagueDashboardServlet extends HttpServlet {
                 request.getRequestDispatcher("/WEB-INF/views/league/close-season.jsp").forward(request, response);
                 return;
             }
-            if ("/league/season/dashboard".equals(request.getServletPath())) {
+            if (seasonStats || "/league/season/dashboard".equals(request.getServletPath())) {
                 String selectedId = request.getParameter("seasonId");
                 var selected = seasonList.stream().filter(season -> season.get("id").equals(selectedId))
                         .findFirst().orElseThrow(() -> new IllegalArgumentException("Không tìm thấy mùa thuộc chuỗi giải này."));
                 request.setAttribute("leagueSeasonDashboard", selected);
                 request.setAttribute("leagueCurrentSeasonId", selectedId);
+                if (seasonStats) {
+                    var divisions = seasons.listDivisions(series.getId()).getOrDefault(selectedId, java.util.List.of());
+                    request.setAttribute("leagueSection", "stats");
+                    request.setAttribute("leagueDivisions", divisions);
+                    if (!divisions.isEmpty()) {
+                        String level = request.getParameter("division");
+                        var division = divisions.stream().filter(item -> item.get("level").toString().equals(level))
+                                .findFirst().orElse(divisions.get(0));
+                        int selectedLevel = (int) division.get("level");
+                        var form = results.roundForm(selectedId, selectedLevel);
+                        request.setAttribute("leagueSelectedDivision", selectedLevel);
+                        request.setAttribute("leagueRounds", form.rounds());
+                        request.setAttribute("leagueTeamForm", form.teams());
+                    }
+                    request.getRequestDispatcher("/WEB-INF/views/league/season-stats.jsp").forward(request, response);
+                    return;
+                }
                 var stats = results.dashboard(selectedId, "COMPLETED".equals(selected.get("status")));
                 request.setAttribute("leagueCompetitionStats", stats.competitions());
                 request.setAttribute("leagueSeasonTeamCount", stats.teams());
@@ -89,6 +109,11 @@ public class LeagueDashboardServlet extends HttpServlet {
     @Override
     protected void doPost(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
+        if ("/league/season/stats".equals(request.getServletPath())) {
+            response.setHeader("Allow", "GET, HEAD, OPTIONS");
+            response.sendError(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
+            return;
+        }
         request.setCharacterEncoding("UTF-8");
         Series series = new SeriesDAO().getSeriesById(request.getParameter("id"));
         String seasonId = request.getParameter("seasonId");

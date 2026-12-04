@@ -211,7 +211,8 @@
                 '</div>';
 
             if (!hasBye && !isT1Placeholder && !isT2Placeholder && window.TourmaH2h) {
-                window.TourmaH2h.addButton(card, t1Name, t2Name, data.tournamentId || data.tourneyId);
+                window.TourmaH2h.addButton(card, t1Name, t2Name, data.tournamentId || data.tourneyId,
+                    isDone && isPlayable ? (data.rawId || matchId) : null);
             }
 
             var checkCardLocked = function (shouldPrompt) {

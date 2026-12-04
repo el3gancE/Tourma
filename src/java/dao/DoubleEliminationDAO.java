@@ -153,32 +153,6 @@ public class DoubleEliminationDAO extends DBContext {
         return incoming;
     }
 
-    /** A changed winner cannot silently replace opponents in matches already played. */
-    public void assertResultChangeAllowed(Connection conn, String tournamentId, String stageId, String matchId) throws Exception {
-        Map<String, String[]> graph = new HashMap<>();
-        try (PreparedStatement ps = conn.prepareStatement("SELECT id, next_match_id, loser_next_match_id, score1, score2, winner_id, is_bye FROM matches WITH (UPDLOCK, HOLDLOCK) WHERE tournament_id = ? AND (stage_id = ? OR (stage_id IS NULL AND ? IS NULL))")) {
-            ps.setString(1, tournamentId); ps.setString(2, stageId); ps.setString(3, stageId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) graph.put(rs.getString(1), new String[]{rs.getString(2), rs.getString(3),
-                    rs.getObject(4) != null || rs.getObject(5) != null || (rs.getString(6) != null && !rs.getBoolean(7)) ? "played" : ""});
-            }
-        }
-        java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>();
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        pending.add(matchId);
-        while (!pending.isEmpty()) {
-            String current = pending.remove();
-            if (!seen.add(current)) continue;
-            String[] node = graph.get(current);
-            if (node == null) throw new IllegalStateException("Liên kết DE không thuộc stage hiện tại.");
-            if (!current.equals(matchId) && "played".equals(node[2])) {
-                throw new IllegalStateException("Vòng sau đã có kết quả. Hãy reset các trận liên quan trước khi đổi đội thắng.");
-            }
-            if (node[0] != null) pending.add(node[0]);
-            if (node[1] != null) pending.add(node[1]);
-        }
-    }
-
     /** Explicit match reset clears only dependent results and the slots fed by them. */
     public void resetMatchAndDependants(Connection conn, String tournamentId, String stageId, String matchId) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement("SELECT t.stage1_status, s.stage_order FROM tournaments t JOIN tournament_stages s ON s.tournament_id = t.id WHERE t.id = ? AND s.id = ?")) {
@@ -189,11 +163,21 @@ public class DoubleEliminationDAO extends DBContext {
                 }
             }
         }
+        resetLinkedMatches(conn, tournamentId, stageId, matchId);
+        syncStageByes(conn, tournamentId, stageId);
+    }
+
+    public static void resetLinkedMatches(Connection conn, String tournamentId, String stageId, String matchId)
+            throws java.sql.SQLException {
         Map<String, String[]> graph = new HashMap<>();
-        try (PreparedStatement ps = conn.prepareStatement("SELECT id, next_match_id, next_slot, loser_next_match_id, loser_next_slot FROM matches WITH (UPDLOCK, HOLDLOCK) WHERE tournament_id = ? AND (stage_id = ? OR (stage_id IS NULL AND ? IS NULL))")) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id, next_match_id, next_slot, loser_next_match_id, loser_next_slot "
+                + "FROM matches WITH (UPDLOCK, HOLDLOCK) WHERE tournament_id = ? AND (stage_id = ? OR (stage_id IS NULL AND ? IS NULL))")) {
             ps.setString(1, tournamentId); ps.setString(2, stageId); ps.setString(3, stageId);
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) graph.put(rs.getString(1), new String[]{rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)});
+                while (rs.next()) {
+                    String id = rs.getString(1);
+                    graph.put(id, new String[]{rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)});
+                }
             }
         }
         Map<String, boolean[]> affected = new java.util.LinkedHashMap<>();
@@ -202,7 +186,7 @@ public class DoubleEliminationDAO extends DBContext {
         while (!pending.isEmpty()) {
             String current = pending.remove();
             String[] links = graph.get(current);
-            if (links == null) throw new IllegalStateException("Liên kết DE vượt ra ngoài stage hiện tại.");
+            if (links == null) throw new IllegalStateException("Liên kết trận vượt ra ngoài stage hiện tại.");
             for (int edge = 0; edge < 4; edge += 2) {
                 if (links[edge] == null) continue;
                 boolean fresh = !affected.containsKey(links[edge]);
@@ -219,7 +203,6 @@ public class DoubleEliminationDAO extends DBContext {
             }
             ps.executeBatch();
         }
-        syncStageByes(conn, tournamentId, stageId);
     }
 
     public List<Match> getMatchesByTournamentId(int tournamentId) {

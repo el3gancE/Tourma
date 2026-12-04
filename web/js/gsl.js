@@ -1707,6 +1707,15 @@
                     .then(function (res) { return res.json(); })
                     .then(function (data) {
                         if (data && data.status === 'success') {
+                            if (data.resetDependants) {
+                                if (!Array.isArray(data.matchesData) || !data.matchesData.length) {
+                                    alert('Đã lưu kết quả nhưng chưa tải được nhánh đấu mới.');
+                                    return;
+                                }
+                                self.hydrateBracketModel(data.matchesData);
+                                self.render();
+                                return;
+                            }
                             m.team1 = m.team1 || { name: t1Name };
                             m.team2 = m.team2 || { name: t2Name };
                             m.team1.score = s1;
@@ -1726,7 +1735,8 @@
                             }
                             var targetMap = grp ? grp.matchesMap : self.matchesMap;
                             var isT1 = (winnerId === 'team1');
-                            if (window.TourmaDoubleElimAlgorithm && typeof window.TourmaDoubleElimAlgorithm.propagateMatchResult === 'function') {
+                            if (data.winnerChanged && window.TourmaDoubleElimAlgorithm
+                                    && typeof window.TourmaDoubleElimAlgorithm.propagateMatchResult === 'function') {
                                 window.TourmaDoubleElimAlgorithm.propagateMatchResult(targetMap, m.matchId || matchId, winnerId, isT1);
                             }
 

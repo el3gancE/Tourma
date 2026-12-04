@@ -17,7 +17,8 @@ import java.util.Map;
 @WebServlet("/api/h2h")
 public class H2hServlet extends HttpServlet {
     private static final String HISTORY_SQL = """
-            SELECT t.name, m.round_number, m.bracket_type, s.format AS stage_format,
+            SELECT t.name, a.raw_name AS left_name, b.raw_name AS right_name,
+                   m.round_number, m.bracket_type, s.format AS stage_format,
                    CASE WHEN s.format = 'SINGLE_ELIMINATION' THEN (
                        SELECT COUNT(*) FROM matches slot
                        WHERE slot.tournament_id = m.tournament_id
@@ -44,9 +45,9 @@ public class H2hServlet extends HttpServlet {
               AND UPPER(m.status) IN ('FINISHED', 'COMPLETED', 'DONE')
               AND m.score1 >= 0 AND m.score2 >= 0
               AND ((LTRIM(RTRIM(a.raw_name)) COLLATE Latin1_General_100_CI_AS = ?
-                    AND LTRIM(RTRIM(b.raw_name)) COLLATE Latin1_General_100_CI_AS = ?)
+                    %s LTRIM(RTRIM(b.raw_name)) COLLATE Latin1_General_100_CI_AS = ?)
                 OR (LTRIM(RTRIM(a.raw_name)) COLLATE Latin1_General_100_CI_AS = ?
-                    AND LTRIM(RTRIM(b.raw_name)) COLLATE Latin1_General_100_CI_AS = ?))
+                    %s LTRIM(RTRIM(b.raw_name)) COLLATE Latin1_General_100_CI_AS = ?))
             ORDER BY t.tournament_index_in_series DESC, t.created_at DESC,
                      stage_order DESC, m.round_number DESC, m.match_order DESC, m.id DESC
             OPTION (LOOP JOIN, MAXDOP 1)
@@ -76,7 +77,7 @@ public class H2hServlet extends HttpServlet {
                 }
                 seriesId = row.getString(1);
             }
-            result = history(connection, id, seriesId, first, second);
+            result = history(connection, id, seriesId, first, second, "history".equals(request.getParameter("view")));
         } catch (Exception error) {
             log("Cannot read head-to-head history", error);
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
@@ -88,14 +89,15 @@ public class H2hServlet extends HttpServlet {
     }
 
     private static Map<String, Object> history(Connection connection, String id, String seriesId,
-            String first, String second) throws java.sql.SQLException {
-        boolean series = seriesId != null && !seriesId.isBlank();
+            String first, String second, boolean teamHistory) throws java.sql.SQLException {
+        boolean series = !teamHistory && seriesId != null && !seriesId.isBlank();
+        String pairOperator = teamHistory ? "OR" : "AND";
         List<Map<String, Object>> matches = new ArrayList<>();
         int firstWins = 0;
         int secondWins = 0;
         int draws = 0;
         try (PreparedStatement query = connection.prepareStatement(
-                HISTORY_SQL.formatted(series ? "t.series_id" : "t.id"))) {
+                HISTORY_SQL.formatted(series ? "t.series_id" : "t.id", pairOperator, pairOperator))) {
             query.setNString(1, first);
             query.setString(2, series ? seriesId : id);
             query.setNString(3, first);
@@ -104,7 +106,7 @@ public class H2hServlet extends HttpServlet {
             query.setNString(6, first);
             try (ResultSet rows = query.executeQuery()) {
                 while (rows.next()) {
-                    boolean left = rows.getBoolean("first_is_left");
+                    boolean left = teamHistory || rows.getBoolean("first_is_left");
                     int winner = rows.getInt("winner_side");
                     int winnerPosition = winner == 0 ? 0 : ((winner == 1) == left ? 1 : 2);
                     if (winnerPosition == 0) draws++;
@@ -112,6 +114,10 @@ public class H2hServlet extends HttpServlet {
                     else secondWins++;
 
                     Map<String, Object> match = new LinkedHashMap<>();
+                    if (teamHistory) {
+                        match.put("leftName", rows.getString("left_name"));
+                        match.put("rightName", rows.getString("right_name"));
+                    }
                     match.put("tournament", rows.getString("name"));
                     match.put("round", roundLabel(rows.getString("stage_format"),
                             rows.getString("bracket_type"), rows.getInt("round_number"),
