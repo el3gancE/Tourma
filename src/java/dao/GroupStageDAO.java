@@ -60,7 +60,8 @@ public class GroupStageDAO extends DBContext {
         if (tournamentId == null || groupAssignmentsJson == null || groupAssignmentsJson.trim().isEmpty()) return false;
         
         ParticipantDAO pDao = new ParticipantDAO();
-        List<Team> allTeams = pDao.getTeamsByTournamentId(tournamentId);
+        List<Team> allTeams = stageOrder > 1 ? new SingleEliminationDAO().getStage2TeamsList(tournamentId)
+                : pDao.getTeamsByTournamentId(tournamentId);
         if (allTeams == null || allTeams.isEmpty()) return false;
 
         Map<String, List<Team>> groups = parseGroupAssignments(groupAssignmentsJson, allTeams);
@@ -303,7 +304,7 @@ public class GroupStageDAO extends DBContext {
             String gName = entry.getKey();
             String gSuffix = gName.replaceAll("[^a-zA-Z0-9]", "_").toUpperCase();
             if (gSuffix.isEmpty()) gSuffix = "GA";
-            String gId = "GRP_" + tournamentId + drawId + "_" + gSuffix;
+            String gId = TournamentDAO.boundedGroupKey("GRP_" + tournamentId + drawId + "_" + gSuffix);
 
             try (PreparedStatement psG = conn.prepareStatement(insGroupSql)) {
                 psG.setString(1, gId);
@@ -317,7 +318,7 @@ public class GroupStageDAO extends DBContext {
             for (int t = 0; t < grpTeams.size(); t++) {
                 Team tm = grpTeams.get(t);
                 try (PreparedStatement psGT = conn.prepareStatement(insGroupTeamSql)) {
-                    psGT.setString(1, "GT_" + gId + "_" + (t + 1));
+                    psGT.setString(1, TournamentDAO.boundedGroupKey("GT_" + gId + "_" + (t + 1)));
                     psGT.setString(2, gId);
                     psGT.setString(3, tm.getId());
                     psGT.setInt(4, t + 1);
@@ -358,11 +359,15 @@ public class GroupStageDAO extends DBContext {
     // ------------------------------------------------------------------------
 
     public List<GroupDTO> getGroupsWithTeams(String tournamentId, int stageOrder) {
+        return getGroupsWithTeams(tournamentId, stageOrder, true);
+    }
+
+    public List<GroupDTO> getGroupsWithTeams(String tournamentId, int stageOrder, boolean initialize) {
         List<GroupDTO> groups = new ArrayList<>();
         if (tournamentId == null || tournamentId.trim().isEmpty()) return groups;
 
         if(stageOrder>1)try(Connection access=getConnection()){TournamentDAO.assertStage2Ready(access,tournamentId,stageOrder);}catch(Exception blocked){return groups;}
-        ensureGroupStageInitialized(tournamentId, stageOrder);
+        if (initialize) ensureGroupStageInitialized(tournamentId, stageOrder);
 
         String stageId = lookupOrCreateStageId(tournamentId, stageOrder);
 

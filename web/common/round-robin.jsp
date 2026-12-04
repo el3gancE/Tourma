@@ -186,6 +186,10 @@
                 </div>
             </div>
             <jsp:include page="/common/component/stage-finish-alert.jsp" />
+            <jsp:include page="/common/component/elo-qualifier-banner.jsp">
+                <jsp:param name="eloQualifierTournament" value='<%= tourneyId == null ? "" : tourneyId %>'/>
+                <jsp:param name="stage" value="<%= currentStage %>"/>
+            </jsp:include>
 
             <!-- DIRECT EMPTY ALERT CONTAINER (Shown when team count < 2) -->
             <div id="rrEmptyAlertContainer" data-ui-style="round-robin-jsp-006" style="display: none;"></div>
@@ -244,7 +248,7 @@
         <script src="${pageContext.request.contextPath}/js/round-robin-algorithm.js"></script>
         <script src="${pageContext.request.contextPath}/js/match-card.js?v=fixture-actions-1"></script>
         <script src="${pageContext.request.contextPath}/js/popup.js"></script>
-        <script src="${pageContext.request.contextPath}/js/final-stage-popup.js?v=db-edit-lock"></script>
+        <script src="${pageContext.request.contextPath}/js/final-stage-popup.js?v=elo-qualifier"></script>
         <script src="${pageContext.request.contextPath}/js/empty-team-alert.js"></script>
         <script src="${pageContext.request.contextPath}/js/stage-finish-alert.js"></script>
         <script src="${pageContext.request.contextPath}/js/round-control-helper.js"></script>

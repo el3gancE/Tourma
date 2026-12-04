@@ -25,3 +25,6 @@
     display: flex;
     flex-wrap: wrap;
 }
+
+.add-team-group-field { display: grid; gap: 6px; margin-top: 12px; font-size: 12px; }
+.add-team-error { color: var(--ui-danger); font-size: 12px; margin: 10px 0 0; }

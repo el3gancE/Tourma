@@ -55,8 +55,12 @@
         try {
             TournamentDAO tDao = new TournamentDAO();
             Tournament t = tDao.getTournamentById(tourneyId);
+            dao.EloTournamentDAO eloDao = new dao.EloTournamentDAO();
+            boolean eloQualifier = t != null && "QUALIFIER".equals(t.getSeriesEventType())
+                    && eloDao.qualifierMainId(tourneyId) != null;
             ParticipantDAO pDao = new ParticipantDAO();
-            List<Team> plist = pDao.getTeamsByTournamentId(tourneyId);
+            List<Team> plist = eloQualifier && currentStage == 2 ? new dao.SingleEliminationDAO().getStage2TeamsList(tourneyId)
+                    : pDao.getTeamsByTournamentId(tourneyId);
             int totalTeamsCount = plist != null ? plist.size() : 8;
 
             if (t != null) {
@@ -78,6 +82,7 @@
                 if (t.getAdvancingSeatsCount() > 0) {
                     cutTarget = t.getAdvancingSeatsCount();
                 }
+                if (eloQualifier && (currentStage == 2 || !"MULTI_STAGE".equals(tournamentType))) cutTarget = eloDao.qualifierSeats(tourneyId);
                 if (dbStage2Teams == null) dbStage2Teams = t.getStage2Teams();
                 if (dbMultiStageConfig == null) dbMultiStageConfig = t.getMultiStageConfig();
             }
@@ -96,7 +101,7 @@
             }
 
             String dbGroupAssignments = (t != null) ? t.getGroupAssignments() : null;
-            if (currentStage == 1 && (dbGroupAssignments == null || dbGroupAssignments.trim().isEmpty() || dbGroupAssignments.trim().equals("{}")) && plist != null && plist.size() >= 2) {
+            if (!eloQualifier && currentStage == 1 && (dbGroupAssignments == null || dbGroupAssignments.trim().isEmpty() || dbGroupAssignments.trim().equals("{}")) && plist != null && plist.size() >= 2) {
                 String sParam = (seriesIdVal != null && !seriesIdVal.trim().isEmpty()) ? ("&seriesId=" + seriesIdVal.trim()) : "";
                 response.sendRedirect(request.getContextPath() + "/common/manage-group.jsp?id=" + tourneyId + "&format=GSL" + sParam);
                 return;
@@ -105,6 +110,11 @@
             GSLStageDAO gslDao = new GSLStageDAO();
             gslDao.ensureGSLInitialized(tourneyId, currentStage);
             dbMatchesJson = gslDao.getMatchesJsonForFrontend(tourneyId, currentStage);
+            if (eloQualifier && "[]".equals(dbMatchesJson) && plist != null && plist.size() >= 2) {
+                response.sendRedirect(request.getContextPath() + "/common/manage-group.jsp?id=" + tourneyId
+                        + "&format=GSL&stage=" + currentStage + "&seriesId=" + seriesIdVal);
+                return;
+            }
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -199,6 +209,10 @@
                 <jsp:param name="view2Label" value="Danh Sách Trận" />
             </jsp:include>
             <jsp:include page="/common/component/stage-finish-alert.jsp" />
+            <jsp:include page="/common/component/elo-qualifier-banner.jsp">
+                <jsp:param name="eloQualifierTournament" value='<%= tourneyId == null ? "" : tourneyId %>'/>
+                <jsp:param name="stage" value="<%= currentStage %>"/>
+            </jsp:include>
 
             <!-- DIRECT EMPTY ALERT CONTAINER (Shown when team count < 2) -->
             <div id="gslEmptyAlertContainer" data-ui-style="gsl-jsp-001" style="display: none;"></div>

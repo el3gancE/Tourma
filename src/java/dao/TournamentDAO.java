@@ -279,6 +279,12 @@ public class TournamentDAO {
         catch (Exception e) { throw new IllegalStateException("Chưa xác định đủ đội đi tiếp từ kết quả đã lưu.", e); }
     }
 
+    static String boundedGroupKey(String key) {
+        if (key.length() <= 50) return key;
+        return key.substring(0, 4) + java.util.UUID.nameUUIDFromBytes(
+                key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     private static class CutTeam {
         String id, name, group;
         int seed, groupRank;
@@ -299,26 +305,118 @@ public class TournamentDAO {
     }
 
     private List<CutTeam> qualifiedCutTeams(Connection conn, String id) throws java.sql.SQLException {
+        return qualifiedCutTeams(conn, id, 1, 0);
+    }
+
+    /** Validate persisted results under tournament/match locks before committing completion. */
+    public static boolean hasCompleteFinalSchedule(Connection conn, String tournamentId, boolean multi) throws java.sql.SQLException {
+        int stage = multi ? 2 : 1;
         String format;
-        int target;
-        try (PreparedStatement ps = conn.prepareStatement("SELECT t.advancing_seats_count, s.format FROM tournaments t JOIN tournament_stages s ON s.tournament_id = t.id AND s.stage_order = 1 WHERE t.id = ? AND t.tournament_type = 'MULTI_STAGE'")) {
-            ps.setString(1, id);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT format FROM tournament_stages WHERE tournament_id=? AND stage_order=?")) {
+            ps.setString(1, tournamentId); ps.setInt(2, stage);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) throw new IllegalStateException("Giải không phải multistage.");
-                target = rs.getInt(1); format = rs.getString(2).toUpperCase(Locale.ROOT);
+                if (!rs.next() || rs.getString(1) == null) return false;
+                format = rs.getString(1).trim().toUpperCase(java.util.Locale.ROOT);
             }
         }
+        int participants;
+        String participantSql = multi
+                ? "SELECT COUNT(*) FROM tournaments t CROSS APPLY OPENJSON(t.stage2_teams) j WHERE t.id=?"
+                : "SELECT COUNT(*) FROM teams WHERE tournament_id=?";
+        try (PreparedStatement ps = conn.prepareStatement(participantSql)) {
+            ps.setString(1, tournamentId);
+            try (ResultSet rs = ps.executeQuery()) { rs.next(); participants = rs.getInt(1); }
+        }
+        if (participants < 2) return false;
+        boolean allowDraw = "ROUND_ROBIN".equals(format) || "GROUP_STAGE".equals(format);
+        int realMatches = 0;
+        boolean hasGrandFinal = false;
+        Map<Integer, Integer> rounds = new HashMap<>();
+        java.util.Set<String> scheduledTeams = new java.util.HashSet<>();
+        // Completion only reads scores. Shared serializable locks protect validation while
+        // allowing the standings calculator to read through its independent connection.
+        // UPDLOCK could escalate to a table X lock and block that same calculation.
+        String sql = "SELECT m.*, a.id AS valid_team1, b.id AS valid_team2 FROM matches m WITH (HOLDLOCK) "
+                + "LEFT JOIN tournament_stages s ON s.id=m.stage_id AND s.tournament_id=m.tournament_id "
+                + "LEFT JOIN teams a ON a.id=m.team1_id AND a.tournament_id=m.tournament_id "
+                + "LEFT JOIN teams b ON b.id=m.team2_id AND b.tournament_id=m.tournament_id "
+                + "WHERE m.tournament_id=? AND (s.stage_order=? OR (m.stage_id IS NULL AND ?=1))";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setQueryTimeout(20);
+            ps.setString(1, tournamentId); ps.setInt(2, stage); ps.setInt(3, stage);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String status = rs.getString("status");
+                    if (!("FINISHED".equalsIgnoreCase(status) || "COMPLETED".equalsIgnoreCase(status) || "DONE".equalsIgnoreCase(status))) return false;
+                    String first = rs.getString("valid_team1"), second = rs.getString("valid_team2"), winner = rs.getString("winner_id");
+                    if ((rs.getString("team1_id") != null && first == null) || (rs.getString("team2_id") != null && second == null)) return false;
+                    if (first != null) scheduledTeams.add(first);
+                    if (second != null) scheduledTeams.add(second);
+                    if (rs.getBoolean("is_bye")) {
+                        // A resolved BYE can have one entrant or be an empty bracket node; never two real opponents.
+                        if (first != null && second != null) return false;
+                        String survivor = first != null ? first : second;
+                        if (!java.util.Objects.equals(survivor, winner)) return false;
+                        continue;
+                    }
+                    if (first == null || second == null || first.equals(second)) return false;
+                    Integer score1 = (Integer) rs.getObject("score1"), score2 = (Integer) rs.getObject("score2");
+                    if (score1 == null || score2 == null || score1 < 0 || score2 < 0) return false;
+                    String expectedWinner;
+                    if (!score1.equals(score2)) expectedWinner = score1 > score2 ? first : second;
+                    else if (allowDraw) expectedWinner = null;
+                    else {
+                        Integer penalty1 = (Integer) rs.getObject("penalty1"), penalty2 = (Integer) rs.getObject("penalty2");
+                        if (penalty1 == null || penalty2 == null || penalty1 < 0 || penalty2 < 0 || penalty1.equals(penalty2)
+                                || format.contains("SWISS")) return false;
+                        expectedWinner = penalty1 > penalty2 ? first : second;
+                    }
+                    if (!java.util.Objects.equals(expectedWinner, winner)) return false;
+                    realMatches++;
+                    rounds.merge(rs.getInt("round_number"), 1, Integer::sum);
+                    if ("GRAND_FINAL".equalsIgnoreCase(rs.getString("bracket_type"))) hasGrandFinal = true;
+                }
+            }
+        }
+        if (realMatches == 0 || scheduledTeams.size() != participants) return false;
+        // Also reject a partially generated schedule whose existing games all happen to be finished.
+        if ("SINGLE_ELIMINATION".equals(format)) return realMatches >= participants - 1;
+        if ("DOUBLE_ELIMINATION".equals(format)) return hasGrandFinal && realMatches >= 2L * participants - 2;
+        if ("ROUND_ROBIN".equals(format)) return realMatches >= (long) participants * (participants - 1) / 2;
+        if (format.contains("SWISS")) {
+            return participants == 16 && realMatches == 33 && rounds.size() == 5
+                    && rounds.getOrDefault(1,0) == 8 && rounds.getOrDefault(2,0) == 8 && rounds.getOrDefault(3,0) == 8
+                    && rounds.getOrDefault(4,0) == 6 && rounds.getOrDefault(5,0) == 3;
+        }
+        return "GSL".equals(format) || "GROUP_STAGE".equals(format);
+    }
+
+    public List<String> finalQualifierTeamIds(Connection conn, String id, int stage, int seats) throws java.sql.SQLException {
+        return qualifiedCutTeams(conn, id, stage, seats).stream().map(team -> team.id).toList();
+    }
+
+    private List<CutTeam> qualifiedCutTeams(Connection conn, String id, int stage, int finalSeats) throws java.sql.SQLException {
+        String format;
+        int target;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT t.advancing_seats_count, s.format FROM tournaments t JOIN tournament_stages s ON s.tournament_id = t.id AND s.stage_order = ? WHERE t.id = ? AND (t.tournament_type = 'MULTI_STAGE' OR ? > 0)")) {
+            ps.setInt(1, stage); ps.setString(2, id); ps.setInt(3, finalSeats);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new IllegalStateException("Giải không phải multistage.");
+                target = finalSeats > 0 ? finalSeats : rs.getInt(1); format = rs.getString(2).toUpperCase(Locale.ROOT);
+            }
+        }
+        if (stage == 2) assertStage2Ready(conn, id, stage);
         Map<String, CutTeam> teams = new LinkedHashMap<>();
-        try (PreparedStatement ps = conn.prepareStatement("SELECT id, raw_name, original_seed FROM teams WITH (HOLDLOCK) WHERE tournament_id = ?")) {
-            ps.setString(1, id);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id, raw_name, original_seed FROM teams WITH (HOLDLOCK) WHERE tournament_id = ? AND (? = 1 OR id IN (SELECT j.id FROM tournaments t CROSS APPLY OPENJSON(CASE WHEN ISJSON(t.stage2_teams)=1 THEN t.stage2_teams ELSE '[]' END) WITH (id VARCHAR(50)) j WHERE t.id = ?))")) {
+            ps.setString(1, id); ps.setInt(2, stage); ps.setString(3, id);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) { CutTeam team = new CutTeam(); team.id = rs.getString(1); team.name = rs.getString(2); team.seed = rs.getInt(3); teams.put(team.id, team); }
             }
         }
         List<CutMatch> games = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement("SELECT m.* FROM matches m WITH (UPDLOCK, HOLDLOCK) LEFT JOIN tournament_stages s ON s.id = m.stage_id WHERE m.tournament_id = ? AND ((s.stage_order = 1 AND s.tournament_id=m.tournament_id) OR m.stage_id IS NULL) ORDER BY m.round_number, m.match_order, m.id")) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT m.* FROM matches m WITH (UPDLOCK, HOLDLOCK) LEFT JOIN tournament_stages s ON s.id = m.stage_id WHERE m.tournament_id = ? AND ((s.stage_order = ? AND s.tournament_id=m.tournament_id) OR (? = 1 AND m.stage_id IS NULL)) ORDER BY m.round_number, m.match_order, m.id")) {
             ps.setQueryTimeout(20);
-            ps.setString(1, id);
+            ps.setString(1, id); ps.setInt(2, stage); ps.setInt(3, stage);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     CutMatch game = new CutMatch(); game.bracket = cutBracket(rs.getString("bracket_type")); game.round = rs.getInt("round_number");
@@ -330,21 +428,41 @@ public class TournamentDAO {
             }
         }
         if ("ROUND_ROBIN".equals(format) || "GROUP_STAGE".equals(format)) {
-            return qualifiedLeagueTeams(conn, id, format, teams, target, games);
+            return qualifiedLeagueTeams(conn, id, format, teams, target, games, stage, finalSeats == 0);
         }
         if ("SWISS".equals(format) || "SWISS_LITE".equals(format)) {
-            return qualifiedSwissTeams(teams, target, games);
+            if (finalSeats > 8) throw new IllegalStateException("Swiss có tối đa 8 đội giành vé.");
+            List<CutTeam> swiss = qualifiedSwissTeams(teams, finalSeats > 0 ? 8 : target, games);
+            return finalSeats > 0 ? swiss.subList(0, finalSeats) : swiss;
         }
         if ("GSL".equals(format)) {
             Set<String> expectedGroups = new LinkedHashSet<>();
-            try (PreparedStatement ps = conn.prepareStatement("SELECT g.id FROM groups g JOIN tournament_stages s ON s.id = g.stage_id WHERE s.tournament_id = ? AND s.stage_order = 1")) {
-                ps.setString(1, id);
+            try (PreparedStatement ps = conn.prepareStatement("SELECT g.id FROM groups g JOIN tournament_stages s ON s.id = g.stage_id WHERE s.tournament_id = ? AND s.stage_order = ?")) {
+                ps.setString(1, id); ps.setInt(2, stage);
                 try (ResultSet rs = ps.executeQuery()) { while (rs.next()) expectedGroups.add(rs.getString(1)); }
             }
             Set<String> actualGroups = new LinkedHashSet<>();
             for (CutMatch game : games) actualGroups.add(game.group);
             if (expectedGroups.isEmpty() || !actualGroups.equals(expectedGroups)) throw new IllegalStateException("Nhánh GSL chưa đủ các bảng đã cấu hình.");
+            if (finalSeats > 0 && !hasCompleteFinalSchedule(conn, id, stage == 2)) {
+                throw new IllegalStateException("Cần hoàn thành lịch thi đấu của tất cả các bảng GSL trước khi chốt suất.");
+            }
         }
+        if (finalSeats > 0 && ("SINGLE_ELIMINATION".equals(format) || "DOUBLE_ELIMINATION".equals(format))) {
+            if (finalSeats >= teams.size() || !hasCompleteFinalSchedule(conn, id, stage == 2)) {
+                throw new IllegalStateException("Cần hoàn thành toàn bộ nhánh đấu trước khi chốt suất.");
+            }
+            Map<String, service.TournamentPlacementService.PlacementResult> placements =
+                    service.TournamentPlacementService.getInstance().getTournamentResults(conn, id);
+            if (teams.values().stream().anyMatch(team -> !placements.containsKey(team.id))) {
+                throw new IllegalStateException("Chưa xác định đủ thứ hạng từ kết quả nhánh đấu.");
+            }
+            return teams.values().stream()
+                    .sorted(java.util.Comparator.<CutTeam>comparingInt(team -> placements.get(team.id).rank)
+                            .thenComparingInt(team -> team.seed).thenComparing(team -> team.id))
+                    .limit(finalSeats).toList();
+        }
+
         Set<String> winners = cutWinners(format, teams.size(), target, games);
         List<CutTeam> qualified = new ArrayList<>();
         for (String winner : winners) {
@@ -381,17 +499,17 @@ public class TournamentDAO {
     }
 
     private List<CutTeam> qualifiedLeagueTeams(Connection conn, String id, String format,
-            Map<String, CutTeam> teams, int target, List<CutMatch> games) throws java.sql.SQLException {
+            Map<String, CutTeam> teams, int target, List<CutMatch> games, int stage, boolean forStageDraw) throws java.sql.SQLException {
         if (target < 1 || target >= teams.size()) throw new IllegalStateException("Số đội đi tiếp chưa hợp lệ.");
-        int[] rules = getLeagueRules(conn, id, 1);
+        int[] rules = getLeagueRules(conn, id, stage);
         Map<String, List<CutTeam>> groups = new LinkedHashMap<>();
         Map<String, String> membership = new HashMap<>();
         if ("GROUP_STAGE".equals(format)) {
             String sql = "SELECT g.id, gt.team_id FROM groups g WITH (HOLDLOCK) "
-                    + "JOIN tournament_stages s ON s.id = g.stage_id AND s.tournament_id = ? AND s.stage_order = 1 "
+                    + "JOIN tournament_stages s ON s.id = g.stage_id AND s.tournament_id = ? AND s.stage_order = ? "
                     + "LEFT JOIN group_teams gt WITH (HOLDLOCK) ON gt.group_id = g.id ORDER BY LEN(g.group_name), g.group_name, g.id, gt.seed_in_group, gt.team_id";
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, id);
+                ps.setString(1, id); ps.setInt(2, stage);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String group = rs.getString(1), team = rs.getString(2);
@@ -490,7 +608,7 @@ public class TournamentDAO {
                 ps.executeBatch();
             }
         }
-        if ("GROUP_STAGE".equals(format) && groupKnockoutDestination(conn,id)!=null) {
+        if (forStageDraw && "GROUP_STAGE".equals(format) && groupKnockoutDestination(conn,id)!=null) {
             // Keep the agreed A-B/C-D draw whenever its equal-field prerequisites hold.
             if(remaining==0 && groups.size()>1 && (groups.size() & (groups.size()-1))==0 && (slots & (slots-1))==0)
                 qualified=groupCrossoverSeedOrder(new ArrayList<>(groups.values()),slots);
@@ -1924,12 +2042,15 @@ public class TournamentDAO {
 
     public static void assertStageEditable(Connection conn, String id, int stage) throws java.sql.SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT status, stage1_status FROM tournaments WITH (UPDLOCK, HOLDLOCK) WHERE id = ?")) {
+                "SELECT t.status, t.stage1_status, t.series_event_type, s.ranking_model FROM tournaments t WITH (UPDLOCK, HOLDLOCK) LEFT JOIN series s ON s.id=t.series_id WHERE t.id=?")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new IllegalStateException("Không tìm thấy giải đấu.");
                 String status = rs.getString(1);
                 String stage1 = rs.getString(2);
+                if ("DRAFT".equals(status) && "MAIN".equals(rs.getString(3)) && "FIFA_ELO".equals(rs.getString(4))) {
+                    throw new IllegalStateException("Cần chốt các vòng loại và mở giải chính trước.");
+                }
                 if ("COMPLETED".equalsIgnoreCase(status) || "FINISHED".equalsIgnoreCase(status)) {
                     throw new IllegalStateException("Giải đã khóa. Cần mở khóa trước khi sửa kết quả.");
                 }
@@ -1956,6 +2077,12 @@ public class TournamentDAO {
     private boolean unlockStage1AndInvalidateStage2(String id) {
         try(Connection conn=new DBContext().getConnection()) {
             conn.setAutoCommit(false);lockCutTournament(conn,id);
+            if (EloTournamentDAO.isLinkedQualifier(conn, id)) {
+                try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM elo_qualifier_seats WHERE qualifier_id=?")) {
+                    ps.setString(1, id);
+                    try (ResultSet rs = ps.executeQuery()) { if (rs.next()) return false; }
+                }
+            }
             if (!service.RollingWindowPointService.getInstance().refreshForTournamentTransition(conn, id, "DRAFT")) return false;
             String stages="SELECT id FROM tournament_stages WHERE tournament_id=? AND stage_order>1";
             for(String sql:new String[]{

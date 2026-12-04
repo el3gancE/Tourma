@@ -210,6 +210,10 @@
                 <jsp:param name="view2Label" value="Danh Sách Trận" />
             </jsp:include>
             <jsp:include page="/common/component/stage-finish-alert.jsp" />
+            <jsp:include page="/common/component/elo-qualifier-banner.jsp">
+                <jsp:param name="eloQualifierTournament" value='<%= tourneyId == null ? "" : tourneyId %>'/>
+                <jsp:param name="stage" value="<%= currentStage %>"/>
+            </jsp:include>
 
             <!-- DIRECT EMPTY ALERT CONTAINER (Shown when team count < 2) -->
             <div id="singleEmptyAlertContainer" data-ui-style="single-elimination-jsp-001" style="display: none;"></div>

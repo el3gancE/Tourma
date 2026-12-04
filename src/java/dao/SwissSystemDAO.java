@@ -79,6 +79,14 @@ public class SwissSystemDAO extends DBContext {
     public synchronized void ensureSwissRoundsInitialized(String tournamentId, int stageOrder) {
         if (tournamentId == null || tournamentId.trim().isEmpty()) return;
 
+        if (stageOrder > 1) {
+            try (Connection conn = getConnection()) {
+                TournamentDAO.assertStage2Ready(conn, tournamentId, stageOrder);
+            } catch (Exception blocked) {
+                return;
+            }
+        }
+
         String checkSql = "SELECT COUNT(*) FROM matches m "
                 + "LEFT JOIN tournament_stages s ON m.stage_id = s.id "
                 + "WHERE m.tournament_id = ? AND (s.stage_order = ? OR (s.stage_order IS NULL AND ? = 1) OR m.stage_id LIKE '%_S' + CAST(? AS VARCHAR) + '%' OR m.stage_id = 'STAGE_' + CAST(? AS VARCHAR))";
@@ -103,7 +111,8 @@ public class SwissSystemDAO extends DBContext {
         }
 
         ParticipantDAO pDao = new ParticipantDAO();
-        List<Team> teams = pDao.getTeamsByTournamentId(tournamentId);
+        List<Team> teams = stageOrder > 1 ? new SingleEliminationDAO().getStage2TeamsList(tournamentId)
+                : pDao.getTeamsByTournamentId(tournamentId);
         if (teams == null || teams.size() != 16) return;
 
         initializeSwissRound1InDB(tournamentId, stageOrder, teams);
@@ -178,7 +187,7 @@ public class SwissSystemDAO extends DBContext {
 
     private String lookupOrCreatePoolGroupId(Connection conn, String tournamentId, String stageId, String poolKey) {
         String cleanPool = (poolKey != null && !poolKey.trim().isEmpty()) ? poolKey.trim() : "0-0";
-        String gId = "GRP_" + tournamentId + "_P_" + cleanPool.replace("-", "_");
+        String gId = TournamentDAO.boundedGroupKey("GRP_" + tournamentId + "_P_" + cleanPool.replace("-", "_"));
         String checkSql = "SELECT id FROM groups WHERE id = ?";
         try (PreparedStatement psCheck = conn.prepareStatement(checkSql)) {
             psCheck.setString(1, gId);
@@ -280,7 +289,8 @@ public class SwissSystemDAO extends DBContext {
 
     private void generateAndInsertRoundInDB(String tournamentId, int stageOrder, int roundToGen, List<SwissMatch> allMatches) {
         ParticipantDAO pDao = new ParticipantDAO();
-        List<Team> teams = pDao.getTeamsByTournamentId(tournamentId);
+        List<Team> teams = stageOrder > 1 ? new SingleEliminationDAO().getStage2TeamsList(tournamentId)
+                : pDao.getTeamsByTournamentId(tournamentId);
         if (teams == null || teams.isEmpty()) return;
 
         Map<String, TeamStats> statsMap = computeTeamStats(teams, allMatches);
@@ -628,7 +638,8 @@ public class SwissSystemDAO extends DBContext {
         if (tournamentId == null || tournamentId.trim().isEmpty()) return list;
 
         ParticipantDAO pDao = new ParticipantDAO();
-        List<Team> teams = pDao.getTeamsByTournamentId(tournamentId);
+        List<Team> teams = stageOrder > 1 ? new SingleEliminationDAO().getStage2TeamsList(tournamentId)
+                : pDao.getTeamsByTournamentId(tournamentId);
         if (teams == null || teams.isEmpty()) return list;
 
         List<SwissMatch> matches = getSwissMatchesFromDB(tournamentId, stageOrder);

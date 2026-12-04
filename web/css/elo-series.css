@@ -1,0 +1,32 @@
+.tournament-workspace.elo-page .tournament-sidebar .sidebar-section .sidebar-menu-link.active {
+    border-left-color: transparent;
+}
+.elo-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.elo-filter label, .elo-group-form label { color: var(--ui-muted); font-size: 12px; }
+.elo-group-tools { margin-top: 18px; }
+.elo-group-tools summary { cursor: pointer; font-size: 13px; color: var(--ui-muted); }
+.elo-group-form {
+    display: grid; grid-template-columns: auto minmax(0, 280px) auto;
+    align-items: center; justify-content: start; gap: 8px; margin-top: 12px;
+}
+
+.elo-content .elo-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.elo-rating { display: grid; gap: 4px; text-align: right; }
+.elo-rating strong { font-size: 1.55rem; font-variant-numeric: tabular-nums; }
+.elo-rating span { color: var(--ui-muted); font-size: .8rem; }
+.elo-empty { padding: 20px 12px; color: var(--ui-muted); }
+.elo-error { margin: 8px 0; color: var(--ui-danger); font-size: 12px; }
+@media (max-width: 700px) {
+    .elo-group-form { grid-template-columns: minmax(0, 1fr); }
+}
+.elo-event-table tr:target { background: var(--ui-accent-soft); }
+.elo-event-fields { min-width: 0; margin: 0 0 16px; padding: 12px; border: 1px solid var(--ui-line); border-radius: 6px; }
+.elo-event-fields .text-muted { margin-top: 8px; }
+.elo-event-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px; }
+.elo-event-options label:not([hidden]) { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.elo-event-actions { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.elo-page form.elo-qualifier-inline { display: inline-block; margin: 0; padding: 0; border: 0; background: none; }
+.elo-main-seats { margin-top: 24px; }
+.elo-main-seats h2 { margin-bottom: 10px; font-size: 15px; }
+.elo-page form.elo-open-main { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px; }
+.elo-open-main select { width: auto; max-width: 100%; }

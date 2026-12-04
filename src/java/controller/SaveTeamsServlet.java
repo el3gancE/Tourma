@@ -29,6 +29,10 @@ public class SaveTeamsServlet extends HttpServlet {
         String teamListRaw = request.getParameter("teamListRaw");
         TournamentDAO configurationDAO = new TournamentDAO();
         model.Tournament savedTournament = configurationDAO.getTournamentById(tournamentId, false);
+        if (dao.EloTournamentDAO.hasManagedRoster(savedTournament)) {
+            response.sendError(409, "Danh sách đội của giải Elo này được quản lý từ tổng quan giải chính.");
+            return;
+        }
         boolean standaloneSetup = savedTournament != null
                 && (savedTournament.getSeriesId() == null || savedTournament.getSeriesId().trim().isEmpty())
                 && request.getParameter("tournamentType") != null;

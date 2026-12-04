@@ -125,9 +125,8 @@
                     <!-- ELO OPTIONS PANEL -->
                     <div id="eloOptionsPanel" data-ui-style="create-series-jsp-012" ${isElo ? '' : 'hidden'}>
                         <div class="form-group" data-ui-style="create-series-jsp-013">
-                            <label class="form-label" for="initialElo">Điểm Elo Khởi Điểm (Initial Elo Rating)</label>
-                            <input type="number" id="initialElo" name="initialElo" class="form-control" value="1000" step="10">
-                            <p class="text-muted" data-ui-style="create-series-jsp-014">Mặc định 1000 Elo cho tất cả các đội bóng tham gia.</p>
+                            <label class="form-label" for="initialElo">Elo khởi tạo</label>
+                            <input type="number" id="initialElo" name="initialElo" class="form-control" value="1000" readonly>
                         </div>
                     </div>
 

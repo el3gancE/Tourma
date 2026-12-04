@@ -1,5 +1,6 @@
 package controller;
 
+import dao.EloTournamentDAO;
 import dao.TournamentDAO;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.WebServlet;
@@ -33,6 +34,13 @@ public class MyTournamentsServlet extends HttpServlet {
                 return;
             }
             response.setHeader("Cache-Control", "no-store");
+            if (EloTournamentDAO.hasManagedRoster(tournament)
+                    && "MAIN".equals(tournament.getSeriesEventType()) && "DRAFT".equals(tournament.getStatus())) {
+                response.sendRedirect(request.getContextPath() + "/elo/main?id="
+                        + URLEncoder.encode(tournament.getSeriesId(), StandardCharsets.UTF_8)
+                        + "&mainId=" + URLEncoder.encode(tournament.getId(), StandardCharsets.UTF_8));
+                return;
+            }
             response.sendRedirect(response.encodeRedirectURL(request.getContextPath() + matchUrl(tournament)));
             return;
         }

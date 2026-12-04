@@ -25,8 +25,18 @@
     }
     if (s1Format == null) s1Format = "";
 
+    boolean eloManagedGroups = dao.EloTournamentDAO.hasManagedRoster(tourney);
+    int groupStageOrder = eloManagedGroups && "2".equals(request.getParameter("stage")) ? 2 : 1;
+    if (groupStageOrder == 2 && tourney != null && tourney.getStage2Format() != null) s1Format = tourney.getStage2Format();
+    if (groupStageOrder == 2 || (eloManagedGroups && "GSL".equalsIgnoreCase(s1Format))) {
+        java.util.Map<String, List<String>> stageGroups = new java.util.LinkedHashMap<>();
+        for (dao.GroupStageDAO.GroupDTO group : new dao.GroupStageDAO().getGroupsWithTeams(tournamentId, groupStageOrder, !"GSL".equalsIgnoreCase(s1Format))) {
+            stageGroups.put(group.groupName, group.teams.stream().map(team -> team.teamId).toList());
+        }
+        dbGroupAssignments = controller.SetupJson.encode(stageGroups);
+    }
     ParticipantDAO pDao = new ParticipantDAO();
-    List<Team> dbTeams = pDao.getTeamsByTournamentId(tournamentId);
+    List<Team> dbTeams = groupStageOrder == 2 ? new dao.SingleEliminationDAO().getStage2TeamsList(tournamentId) : pDao.getTeamsByTournamentId(tournamentId);
     StringBuilder teamsJsonBuilder = new StringBuilder("[");
     if (dbTeams != null) {
         for (int i = 0; i < dbTeams.size(); i++) {
@@ -191,6 +201,8 @@
     </div>
 
     <script>
+        window.TourmaManagedGroups = <%= eloManagedGroups %>;
+        window.TourmaGroupStageOrder = <%= groupStageOrder %>;
         window.contextPath = '${pageContext.request.contextPath}';
         window.TOURNAMENT_SERIES_ID = '<%= seriesId %>';
         window.STAGE1_FORMAT = '<%= s1Format %>';

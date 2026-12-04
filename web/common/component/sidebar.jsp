@@ -6,7 +6,10 @@
     if (sidebarRoute == null) sidebarRoute = request.getRequestURI();
     sidebarRoute = sidebarRoute.substring(request.getContextPath().length());
     String activeStep = "";
-    if ("/rolling/dashboard".equals(sidebarRoute) || "/common/rolling/rolling-dashboard.jsp".equals(sidebarRoute)) activeStep = "dashboard";
+    if ("/elo/dashboard".equals(sidebarRoute)) activeStep = "elo-standings";
+    else if ("/elo/teams".equals(sidebarRoute)) activeStep = "elo-teams";
+    else if ("/elo/tournaments".equals(sidebarRoute) || "/elo/create-tournament".equals(sidebarRoute) || "/elo/main".equals(sidebarRoute)) activeStep = "elo-events";
+    else if ("/rolling/dashboard".equals(sidebarRoute) || "/common/rolling/rolling-dashboard.jsp".equals(sidebarRoute)) activeStep = "dashboard";
     else if ("/rolling/standings".equals(sidebarRoute) || "/common/rolling/rolling-standings.jsp".equals(sidebarRoute)) activeStep = "standings";
     else if ("/rolling-hof".equals(sidebarRoute) || "/common/rolling/rolling-hof.jsp".equals(sidebarRoute)) activeStep = "hof";
     else if ("/rolling/team-list".equals(sidebarRoute) || "/common/rolling/rolling-team-list.jsp".equals(sidebarRoute)) activeStep = "team-list";
@@ -37,7 +40,7 @@
     String stage1Format = "SINGLE_ELIMINATION";
     String stage2Format = "SINGLE_ELIMINATION";
 
-    if (!tournamentId.trim().isEmpty()) {
+    if (!tournamentId.trim().isEmpty() && !sidebarRoute.startsWith("/elo/")) {
         try {
             TournamentDAO tDao = new TournamentDAO();
             currentTournament = (Tournament) request.getAttribute("setupTournament");
@@ -111,6 +114,11 @@
     boolean isMultiStage = "MULTI_STAGE".equalsIgnoreCase(tournamentType);
     boolean hasSeries = (currentSeries != null);
     boolean leagueSeries = hasSeries && "LEAGUE_SYSTEM".equals(currentSeries.getRankingModel());
+    boolean eloSeriesSidebar = hasSeries && "FIFA_ELO".equals(currentSeries.getRankingModel());
+    if (eloSeriesSidebar && request.getAttribute("eloSeries") == null) request.setAttribute("eloSeries", currentSeries);
+    boolean eloLockedRoster = eloSeriesSidebar && currentTournament != null
+            && ("MAIN".equals(currentTournament.getSeriesEventType()) || "QUALIFIER".equals(currentTournament.getSeriesEventType()));
+    String eloGroupStageParam = eloLockedRoster && "2".equals(request.getParameter("stage")) ? "&amp;stage=2" : "";
     boolean hasTournament = (currentTournament != null);
     List<dao.LeagueSeasonDAO.Competition> seasonCompetitions = java.util.Collections.emptyList();
     if (leagueSeries && hasTournament) {
@@ -128,7 +136,9 @@
 <aside class="app-left-sidebar tournament-sidebar" aria-label="Điều hướng giải đấu">
     <div class="sidebar-workspace-heading"><span class="sidebar-workspace-mark" aria-hidden="true"><i class="fa-solid fa-trophy"></i></span><span>Không gian giải đấu</span></div>
 
-    <% if (leagueSeries) { %>
+    <% if (eloSeriesSidebar) { %>
+    <%@include file="/WEB-INF/elo-sidebar.jspf"%>
+    <% } else if (leagueSeries) { %>
     <% String leagueSeriesQuery = java.net.URLEncoder.encode(currentSeries.getId(), "UTF-8");
     %>
     <nav class="sidebar-section" aria-label="Chuỗi giải League">
@@ -251,7 +261,7 @@
     <div class="sidebar-subtourney-badge">
         <i class="fa-solid fa-trophy text-mint"></i>
         <span><%= tournamentName %></span>
-        <% if (hasSeries && !leagueSeries) {
+        <% if (hasSeries && !leagueSeries && !eloSeriesSidebar) {
              String tTier = (currentTournament != null && currentTournament.getTierName() != null && !currentTournament.getTierName().trim().isEmpty())
                  ? currentTournament.getTierName().toUpperCase() : "S";
         %>
@@ -261,7 +271,7 @@
 
     <ul class="sidebar-menu-list">
         <!-- BƯỚC 2: QUẢN LÝ ĐỘI -->
-        <% if (!leagueSeries) { %>
+        <% if (!leagueSeries && !eloLockedRoster) { %>
         <li class="sidebar-menu-item">
             <a href="<%= hasSeries ? (request.getContextPath() + "/rolling/tournament-teams?id=" + tournamentId + "&seriesId=" + seriesId) : (request.getContextPath() + "/common/configure-tournament-teams.jsp?id=" + tournamentId) %>"
                class="sidebar-menu-link <%= "teams".equals(activeStep) || "step2".equals(activeStep) || "tournament-teams".equals(activeStep) ? "active" : "" %>">
@@ -273,14 +283,14 @@
 
         <!-- MỤC RIÊNG CHO GROUP STAGE & GSL: QUẢN LÝ BẢNG ĐẤU -->
         <li class="sidebar-menu-item" id="sidebarMenuManageGroup" style="<%= ("GROUP_STAGE".equalsIgnoreCase(format) || "GSL".equalsIgnoreCase(format)) ? "" : "display: none;" %>">
-            <a href="${pageContext.request.contextPath}/common/manage-group.jsp?id=<%= tournamentId %>&seriesId=<%= seriesId %>&format=<%= format %>"
+            <a href="${pageContext.request.contextPath}/common/manage-group.jsp?id=<%= tournamentId %>&seriesId=<%= seriesId %>&format=<%= format %><%= eloGroupStageParam %>"
                class="sidebar-menu-link <%= "manage-group".equals(activeStep) ? "active" : "" %>">
                 <i class="fa-solid fa-pen-to-square menu-icon text-mint"></i>
                 <span>Quản Lý Bảng Đấu</span>
             </a>
         </li>
 
-        <% if (hasSeries && !leagueSeries) { %>
+        <% if (hasSeries && !leagueSeries && !eloSeriesSidebar) { %>
         <!-- BƯỚC 3: SET ĐIỂM THƯỞNG GIẢI CON -->
         <li class="sidebar-menu-item">
             <a href="${pageContext.request.contextPath}/rolling/point-config?id=<%= tournamentId %>&seriesId=<%= seriesId %>"
@@ -354,7 +364,7 @@
             </a>
         </li>
 
-        <% if (hasSeries && !leagueSeries) { %>
+        <% if (hasSeries && !leagueSeries && !eloSeriesSidebar) { %>
         <!-- TỔNG KẾT GIẢI ĐẤU -->
         <li class="sidebar-menu-item" id="sidebarMenuSummary">
             <a href="${pageContext.request.contextPath}/rolling/tournament-summary?id=<%= tournamentId %>&seriesId=<%= seriesId %>"

@@ -567,7 +567,7 @@
       }
     } else {
       // Stage 2 Swiss or Single Stage Swiss -> Check FinalStagePopup
-      if (window.FinalStagePopup && standings.length > 0) {
+      if (!document.getElementById('eloQualifierBanner') && window.FinalStagePopup && standings.length > 0) {
         window.FinalStagePopup.checkAndRender(
           tournamentId,
           'SWISS',

@@ -182,6 +182,10 @@ public class RollingTournamentTeamsServlet extends HttpServlet {
             response.sendError(400, "Không tìm thấy giải con.");
             return;
         }
+        if (dao.EloTournamentDAO.hasManagedRoster(destination)) {
+            response.sendError(409, "Danh sách đội của giải Elo này được quản lý từ tổng quan giải chính.");
+            return;
+        }
         seriesId = destination.getSeriesId();
         if ("copyConfiguration".equals(action)) {
             response.setContentType("application/json;charset=UTF-8");

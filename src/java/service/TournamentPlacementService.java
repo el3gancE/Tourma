@@ -89,95 +89,103 @@ public class TournamentPlacementService {
         return results;
     }
 
+    public Map<String, PlacementResult> getTournamentResults(Connection conn, String tournamentId) throws SQLException {
+        Context context = loadContexts(conn, tournamentId, false).get(tournamentId);
+        return context == null ? Collections.emptyMap() : resolveResults(context);
+    }
+
     /** Five reads per scope, independent of the number of tournaments in a Series. */
     private Map<String,Context> loadContexts(String scopeId, boolean series) throws Exception {
+        try (Connection conn = new DBContext().getConnection()) {
+            return loadContexts(conn, scopeId, series);
+        }
+    }
+
+    private Map<String,Context> loadContexts(Connection conn, String scopeId, boolean series) throws SQLException {
         String filter = series ? "t.series_id=?" : "t.id=?";
         Map<String,Context> contexts = new LinkedHashMap<>();
-        try (Connection conn = new DBContext().getConnection()) {
-
-            String config = "CASE WHEN ISJSON(t.multi_stage_config)=1 THEN t.multi_stage_config ELSE '{}' END";
-            String sql = "SELECT t.id AS tournament_id, t.tournament_type, t.advancing_seats_count, s.stage_order, s.format, "
-                + "JSON_VALUE(" + config + ", '$.stage1Config.winPoints') AS w1, "
-                + "JSON_VALUE(" + config + ", '$.stage1Config.drawPoints') AS d1, "
-                + "JSON_VALUE(" + config + ", '$.stage1Config.lossPoints') AS l1, "
-                + "JSON_VALUE(" + config + ", '$.stage2Config.winPoints') AS w2, "
-                + "JSON_VALUE(" + config + ", '$.stage2Config.drawPoints') AS d2, "
-                + "JSON_VALUE(" + config + ", '$.stage2Config.lossPoints') AS l2 "
-                + "FROM tournaments t LEFT JOIN tournament_stages s ON s.tournament_id=t.id WHERE " + filter
-                + " OPTION (LOOP JOIN, MAXDOP 1)";
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, scopeId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        Context ctx = contexts.computeIfAbsent(rs.getString("tournament_id"), key -> new Context());
-                        ctx.multi = "MULTI_STAGE".equalsIgnoreCase(rs.getString("tournament_type"));
-                        ctx.cut = rs.getInt("advancing_seats_count");
-                        int order = rs.getInt("stage_order");
-                        if (order < 1) continue;
-                        StageInfo stage = new StageInfo();
-                        stage.format = rs.getString("format");
-                        String suffix = order == 1 ? "1" : "2";
-                        stage.winPoints = intOr(rs.getString("w" + suffix), 3);
-                        stage.drawPoints = intOr(rs.getString("d" + suffix), 1);
-                        stage.lossPoints = intOr(rs.getString("l" + suffix), 0);
-                        ctx.stages.put(order, stage);
+        String config = "CASE WHEN ISJSON(t.multi_stage_config)=1 THEN t.multi_stage_config ELSE '{}' END";
+        String sql = "SELECT t.id AS tournament_id, t.tournament_type, t.advancing_seats_count, s.stage_order, s.format, "
+            + "JSON_VALUE(" + config + ", '$.stage1Config.winPoints') AS w1, "
+            + "JSON_VALUE(" + config + ", '$.stage1Config.drawPoints') AS d1, "
+            + "JSON_VALUE(" + config + ", '$.stage1Config.lossPoints') AS l1, "
+            + "JSON_VALUE(" + config + ", '$.stage2Config.winPoints') AS w2, "
+            + "JSON_VALUE(" + config + ", '$.stage2Config.drawPoints') AS d2, "
+            + "JSON_VALUE(" + config + ", '$.stage2Config.lossPoints') AS l2 "
+            + "FROM tournaments t LEFT JOIN tournament_stages s ON s.tournament_id=t.id WHERE " + filter
+            + " OPTION (LOOP JOIN, MAXDOP 1)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, scopeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Context ctx = contexts.computeIfAbsent(rs.getString("tournament_id"), key -> new Context());
+                    ctx.multi = "MULTI_STAGE".equalsIgnoreCase(rs.getString("tournament_type"));
+                    ctx.cut = rs.getInt("advancing_seats_count");
+                    int order = rs.getInt("stage_order");
+                    if (order < 1) continue;
+                    StageInfo stage = new StageInfo();
+                    stage.format = rs.getString("format");
+                    String suffix = order == 1 ? "1" : "2";
+                    stage.winPoints = intOr(rs.getString("w" + suffix), 3);
+                    stage.drawPoints = intOr(rs.getString("d" + suffix), 1);
+                    stage.lossPoints = intOr(rs.getString("l" + suffix), 0);
+                    ctx.stages.put(order, stage);
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT tm.tournament_id, tm.id, tm.raw_name, tm.normalized_name, tm.original_seed FROM teams tm JOIN tournaments t ON t.id=tm.tournament_id WHERE " + filter + " ORDER BY tm.tournament_id,tm.original_seed,tm.id OPTION (LOOP JOIN, MAXDOP 1)")) {
+            ps.setString(1, scopeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Context ctx = contexts.get(rs.getString("tournament_id"));
+                    TeamInfo team = new TeamInfo();
+                    team.id = rs.getString("id"); team.name = rs.getString("raw_name");
+                    team.norm = rs.getString("normalized_name"); team.seed = rs.getInt("original_seed");
+                    ctx.teams.put(team.id, team);
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT m.id,m.tournament_id,m.group_id,m.round_number,m.bracket_type,m.status,m.team1_id,m.team2_id,m.winner_id,m.loser_id,m.score1,m.score2,m.is_bye, ISNULL(s.stage_order,1) AS stage_order FROM matches m JOIN tournaments t ON t.id=m.tournament_id LEFT JOIN tournament_stages s ON s.id=m.stage_id WHERE " + filter + " ORDER BY m.tournament_id,s.stage_order,m.round_number,m.match_order,m.id OPTION (LOOP JOIN, MAXDOP 1)")) {
+            ps.setString(1, scopeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Context ctx = contexts.get(rs.getString("tournament_id"));
+                    MatchInfo m = new MatchInfo();
+                    m.id=rs.getString("id"); m.groupId=rs.getString("group_id");
+                    m.stageOrder=rs.getInt("stage_order"); m.roundNumber=rs.getInt("round_number");
+                    m.bracketType=rs.getString("bracket_type"); m.status=rs.getString("status");
+                    m.team1Id=rs.getString("team1_id"); m.team2Id=rs.getString("team2_id");
+                    m.winnerId=rs.getString("winner_id"); m.loserId=rs.getString("loser_id");
+                    m.score1=(Integer)rs.getObject("score1"); m.score2=(Integer)rs.getObject("score2");
+                    m.bye=rs.getBoolean("is_bye");
+                    if (m.winnerId == null && finished(m) && m.score1 != null && m.score2 != null && !m.score1.equals(m.score2)) {
+                        m.winnerId=m.score1 > m.score2 ? m.team1Id : m.team2Id;
+                    }
+                    if (m.winnerId != null && m.loserId == null) {
+                        m.loserId=m.winnerId.equals(m.team1Id) ? m.team2Id : m.team1Id;
+                    }
+                    ctx.matches.add(m);
+                    if (m.stageOrder == 2) {
+                        if (ctx.teams.containsKey(m.team1Id)) ctx.qualified.add(m.team1Id);
+                        if (ctx.teams.containsKey(m.team2Id)) ctx.qualified.add(m.team2Id);
                     }
                 }
             }
-            try (PreparedStatement ps = conn.prepareStatement("SELECT tm.tournament_id, tm.id, tm.raw_name, tm.normalized_name, tm.original_seed FROM teams tm JOIN tournaments t ON t.id=tm.tournament_id WHERE " + filter + " ORDER BY tm.tournament_id,tm.original_seed,tm.id OPTION (LOOP JOIN, MAXDOP 1)")) {
-                ps.setString(1, scopeId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        Context ctx = contexts.get(rs.getString("tournament_id"));
-                        TeamInfo team = new TeamInfo();
-                        team.id = rs.getString("id"); team.name = rs.getString("raw_name");
-                        team.norm = rs.getString("normalized_name"); team.seed = rs.getInt("original_seed");
-                        ctx.teams.put(team.id, team);
-                    }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT t.id AS tournament_id,j.team_id FROM tournaments t CROSS APPLY OPENJSON(CASE WHEN ISJSON(t.stage2_teams)=1 THEN t.stage2_teams ELSE '[]' END) WITH (team_id nvarchar(100) '$.id') j WHERE " + filter)) {
+            ps.setString(1, scopeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Context ctx=contexts.get(rs.getString("tournament_id"));
+                    if (ctx.multi && ctx.teams.containsKey(rs.getString("team_id"))) ctx.qualified.add(rs.getString("team_id"));
                 }
             }
-            try (PreparedStatement ps = conn.prepareStatement("SELECT m.id,m.tournament_id,m.group_id,m.round_number,m.bracket_type,m.status,m.team1_id,m.team2_id,m.winner_id,m.loser_id,m.score1,m.score2,m.is_bye, ISNULL(s.stage_order,1) AS stage_order FROM matches m JOIN tournaments t ON t.id=m.tournament_id LEFT JOIN tournament_stages s ON s.id=m.stage_id WHERE " + filter + " ORDER BY m.tournament_id,s.stage_order,m.round_number,m.match_order,m.id OPTION (LOOP JOIN, MAXDOP 1)")) {
-                ps.setString(1, scopeId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        Context ctx = contexts.get(rs.getString("tournament_id"));
-                        MatchInfo m = new MatchInfo();
-                        m.id=rs.getString("id"); m.groupId=rs.getString("group_id");
-                        m.stageOrder=rs.getInt("stage_order"); m.roundNumber=rs.getInt("round_number");
-                        m.bracketType=rs.getString("bracket_type"); m.status=rs.getString("status");
-                        m.team1Id=rs.getString("team1_id"); m.team2Id=rs.getString("team2_id");
-                        m.winnerId=rs.getString("winner_id"); m.loserId=rs.getString("loser_id");
-                        m.score1=(Integer)rs.getObject("score1"); m.score2=(Integer)rs.getObject("score2");
-                        m.bye=rs.getBoolean("is_bye");
-                        if (m.winnerId == null && finished(m) && m.score1 != null && m.score2 != null && !m.score1.equals(m.score2)) {
-                            m.winnerId=m.score1 > m.score2 ? m.team1Id : m.team2Id;
-                        }
-                        if (m.winnerId != null && m.loserId == null) {
-                            m.loserId=m.winnerId.equals(m.team1Id) ? m.team2Id : m.team1Id;
-                        }
-                        ctx.matches.add(m);
-                        if (m.stageOrder == 2) {
-                            if (ctx.teams.containsKey(m.team1Id)) ctx.qualified.add(m.team1Id);
-                            if (ctx.teams.containsKey(m.team2Id)) ctx.qualified.add(m.team2Id);
-                        }
-                    }
-                }
-            }
-            try (PreparedStatement ps = conn.prepareStatement("SELECT t.id AS tournament_id,j.team_id FROM tournaments t CROSS APPLY OPENJSON(CASE WHEN ISJSON(t.stage2_teams)=1 THEN t.stage2_teams ELSE '[]' END) WITH (team_id nvarchar(100) '$.id') j WHERE " + filter)) {
-                ps.setString(1, scopeId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        Context ctx=contexts.get(rs.getString("tournament_id"));
-                        if (ctx.multi && ctx.teams.containsKey(rs.getString("team_id"))) ctx.qualified.add(rs.getString("team_id"));
-                    }
-                }
-            }
-            try (PreparedStatement ps = conn.prepareStatement("SELECT t.id AS tournament_id,g.id AS group_id,gt.team_id,gt.rank_in_group FROM tournaments t JOIN tournament_stages s ON s.tournament_id=t.id AND s.stage_order=1 JOIN groups g ON g.stage_id=s.id JOIN group_teams gt ON gt.group_id=g.id WHERE " + filter + " OPTION (LOOP JOIN, MAXDOP 1)")) {
-                ps.setString(1, scopeId);
-                try (ResultSet rs=ps.executeQuery()) {
-                    while(rs.next()) contexts.get(rs.getString("tournament_id")).groupRanks
-                        .computeIfAbsent(rs.getString("group_id"),k->new HashMap<>()).put(rs.getString("team_id"),rs.getInt("rank_in_group"));
-                }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT t.id AS tournament_id,g.id AS group_id,gt.team_id,gt.rank_in_group FROM tournaments t JOIN tournament_stages s ON s.tournament_id=t.id AND s.stage_order=1 JOIN groups g ON g.stage_id=s.id JOIN group_teams gt ON gt.group_id=g.id WHERE " + filter + " OPTION (LOOP JOIN, MAXDOP 1)")) {
+            ps.setString(1, scopeId);
+            try (ResultSet rs=ps.executeQuery()) {
+                while(rs.next()) contexts.get(rs.getString("tournament_id")).groupRanks
+                    .computeIfAbsent(rs.getString("group_id"),k->new HashMap<>()).put(rs.getString("team_id"),rs.getInt("rank_in_group"));
             }
         }
         return contexts;

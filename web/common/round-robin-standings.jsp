@@ -115,6 +115,10 @@
 
         <!-- Stage Finish Alert Component (Locked Stage 2) -->
         <jsp:include page="/common/component/stage-finish-alert.jsp"/>
+            <jsp:include page="/common/component/elo-qualifier-banner.jsp">
+                <jsp:param name="eloQualifierTournament" value='<%= tourneyId == null ? "" : tourneyId %>'/>
+                <jsp:param name="stage" value="<%= currentStage %>"/>
+            </jsp:include>
 
         <jsp:include page="/common/component/stage-end-popup.jsp"/>
         <!-- Final Stage Popup Banner -->
@@ -248,7 +252,7 @@
         <!-- Scripts -->
         <script src="${pageContext.request.contextPath}/js/bracket-algorithm.js"></script>
         <script src="${pageContext.request.contextPath}/js/round-robin-algorithm.js?v=20261101-rr-ranking"></script>
-        <script src="${pageContext.request.contextPath}/js/final-stage-popup.js?v=db-edit-lock"></script>
+        <script src="${pageContext.request.contextPath}/js/final-stage-popup.js?v=elo-qualifier"></script>
         <script src="${pageContext.request.contextPath}/js/empty-team-alert.js"></script>
         <script src="${pageContext.request.contextPath}/js/stage-finish-alert.js"></script>
         <script src="${pageContext.request.contextPath}/js/round-robin-standings.js?v=league-zones-2"></script>

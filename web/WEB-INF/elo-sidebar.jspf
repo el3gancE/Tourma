@@ -1,0 +1,32 @@
+<%@page pageEncoding="UTF-8"%>
+<%@taglib prefix="c" uri="http://java.sun.com/jsp/jstl/core"%>
+<c:url var="eloStandingsUrl" value="/elo/dashboard"><c:param name="id" value="${eloSeries.id}"/></c:url>
+<c:url var="eloTeamsUrl" value="/elo/teams">
+    <c:param name="id" value="${eloSeries.id}"/>
+    <c:if test="${eloGroupId > 0}"><c:param name="group" value="${eloGroupId}"/></c:if>
+</c:url>
+<nav class="sidebar-section" aria-label="Chuỗi giải Elo">
+    <div class="sidebar-section-header"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> CHUỖI GIẢI (SERIES)</div>
+    <div class="sidebar-subtourney-badge"><span><c:out value="${eloSeries.name}"/></span></div>
+    <ul class="sidebar-menu-list">
+        <li class="sidebar-menu-item">
+            <a class="sidebar-menu-link <%= "elo-standings".equals(activeStep) ? "active" : "" %>"
+               aria-current="<%= "elo-standings".equals(activeStep) ? "page" : "false" %>" href="<c:out value='${eloStandingsUrl}'/>">
+                <i class="fa-solid fa-list-ol menu-icon text-gold" aria-hidden="true"></i><span>Bảng Xếp Hạng Series</span>
+            </a>
+        </li>
+        <li class="sidebar-menu-item">
+            <a class="sidebar-menu-link <%= "elo-teams".equals(activeStep) ? "active" : "" %>"
+               aria-current="<%= "elo-teams".equals(activeStep) ? "page" : "false" %>" href="<c:out value='${eloTeamsUrl}'/>">
+                <i class="fa-solid fa-users menu-icon text-gold" aria-hidden="true"></i><span>Danh sách đội Partner</span>
+            </a>
+        </li>
+        <li class="sidebar-menu-item">
+            <c:url var="eloEventsUrl" value="/elo/tournaments"><c:param name="id" value="${eloSeries.id}"/></c:url>
+            <a class="sidebar-menu-link <%= "elo-events".equals(activeStep) ? "active" : "" %>"
+               aria-current="<%= "elo-events".equals(activeStep) ? "page" : "false" %>" href="<c:out value='${eloEventsUrl}'/>">
+                <i class="fa-solid fa-trophy menu-icon text-gold" aria-hidden="true"></i><span>Danh sách giải con</span>
+            </a>
+        </li>
+    </ul>
+</nav>

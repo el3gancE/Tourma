@@ -1,5 +1,6 @@
 package controller;
 
+import dao.EloSeriesDAO;
 import dao.SeriesDAO;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.WebServlet;
@@ -37,7 +38,6 @@ public class CreateSeriesServlet extends HttpServlet {
             String description = request.getParameter("description");
             String rankingModel = request.getParameter("rankingModel");
             String phaseSizeStr = request.getParameter("phaseSize");
-            String initialEloStr = request.getParameter("initialElo");
 
             // Validation
             if (name == null || name.trim().isEmpty()) {
@@ -61,11 +61,6 @@ public class CreateSeriesServlet extends HttpServlet {
                 try { phaseSize = Integer.parseInt(phaseSizeStr); } catch (Exception ignored) {}
             }
 
-            double initialElo = 1000.0;
-            if (initialEloStr != null && !initialEloStr.trim().isEmpty()) {
-                try { initialElo = Double.parseDouble(initialEloStr); } catch (Exception ignored) {}
-            }
-
             // 2. Generate Unique Series ID
             String seriesId = "S_" + UUID.randomUUID().toString().substring(0, 8);
 
@@ -77,7 +72,7 @@ public class CreateSeriesServlet extends HttpServlet {
             s.setPhaseSize(phaseSize);
             s.setCurrentPhase(1);
             s.setInitialPoints(0);
-            s.setInitialElo(initialElo);
+            s.setInitialElo(EloSeriesDAO.INITIAL_ELO);
             s.setStatus("ACTIVE");
 
             SeriesDAO dao = new SeriesDAO();
@@ -95,7 +90,7 @@ public class CreateSeriesServlet extends HttpServlet {
             } else if ("LEAGUE_SYSTEM".equals(rankingModel)) {
                 response.sendRedirect(request.getContextPath() + "/league/dashboard?id=" + seriesId);
             } else {
-                response.sendRedirect(request.getContextPath() + "/my-series");
+                response.sendRedirect(request.getContextPath() + "/elo/dashboard?id=" + seriesId);
             }
 
         } catch (Exception e) {

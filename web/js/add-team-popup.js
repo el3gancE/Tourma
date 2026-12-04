@@ -34,6 +34,17 @@
   document.addEventListener('DOMContentLoaded', function () {
     var modal = document.getElementById('modalAddTeamPopup');
     if (modal) {
+      var groupSelect = modal.querySelector('[data-add-team-group-select]');
+      var newGroupField = modal.querySelector('[data-add-team-new-group]');
+      if (groupSelect && newGroupField) {
+        var newGroupName = newGroupField.querySelector('input');
+        groupSelect.addEventListener('change', function () {
+          var creating = groupSelect.value === 'new';
+          newGroupField.hidden = !creating;
+          newGroupName.disabled = !creating;
+          newGroupName.required = creating;
+        });
+      }
       modal.addEventListener('click', function (e) {
         if (e.target === modal) {
           window.closeAddTeamPopup();

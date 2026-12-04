@@ -64,7 +64,7 @@
             }
 
             // Load Group Assignments: Prefer DB assignments, fallback to localStorage
-            if (window.DB_GROUP_ASSIGNMENTS && typeof window.DB_GROUP_ASSIGNMENTS === 'object' && Object.keys(window.DB_GROUP_ASSIGNMENTS).length > 0) {
+            if (window.DB_GROUP_ASSIGNMENTS && typeof window.DB_GROUP_ASSIGNMENTS === 'object' && (window.TourmaManagedGroups || Object.keys(window.DB_GROUP_ASSIGNMENTS).length > 0)) {
                 this.groups = window.DB_GROUP_ASSIGNMENTS;
                 try {
                     localStorage.setItem('tourma_group_assignments_' + this.tournamentId, JSON.stringify(this.groups));
@@ -711,6 +711,7 @@
                 var params = new URLSearchParams();
                 params.append('action', 'saveGroupAssignments');
                 params.append('tournamentId', this.tournamentId);
+                params.append('stage', window.TourmaGroupStageOrder || 1);
                 params.append('groupAssignments', JSON.stringify(this.groups));
 
                 fetch(targetUrl, {
@@ -731,7 +732,7 @@
             var formatParam = urlParams.get('format') || '';
             var s1Format = window.STAGE1_FORMAT || '';
             var isGsl = (formatParam.toUpperCase().indexOf('GSL') !== -1) || (s1Format.toUpperCase().indexOf('GSL') !== -1);
-            if (!isGsl && this.tournamentId) {
+            if (!isGsl && !window.TourmaManagedGroups && this.tournamentId) {
                 var storedFmt = localStorage.getItem('tourma_format_' + this.tournamentId) || '';
                 if (storedFmt.toUpperCase().indexOf('GSL') !== -1) isGsl = true;
             }
@@ -784,7 +785,9 @@
             var target = isGsl
                 ? ('gsl.jsp?id=' + encodeURIComponent(this.tournamentId) + '&format=GSL')
                 : ('group-stage.jsp?id=' + encodeURIComponent(this.tournamentId) + '&format=GROUP_STAGE');
-            if (seriesId) {
+            if (window.TourmaManagedGroups) {
+                target += '&stage=' + (window.TourmaGroupStageOrder || 1);
+            } else if (seriesId) {
                 target = (window.contextPath || '') + '/rolling/point-config?id='
                     + encodeURIComponent(this.tournamentId) + '&seriesId=' + encodeURIComponent(seriesId);
             }
@@ -810,6 +813,7 @@
                 var params = new URLSearchParams();
                 params.append('action', 'saveGroupAssignments');
                 params.append('tournamentId', this.tournamentId);
+                params.append('stage', window.TourmaGroupStageOrder || 1);
                 params.append('groupAssignments', JSON.stringify(this.groups));
 
                 fetch(targetUrl, {

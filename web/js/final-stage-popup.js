@@ -327,6 +327,11 @@
             this.tournamentId = tournamentId || this.tournamentId || window.TourmaTournamentId || 'demo';
             this.format = format;
             this.onLockCallback = onLockCallback;
+            if (document.getElementById('eloQualifierBanner')) {
+                this.isLocked = this.isTournamentLocked(this.tournamentId);
+                if (typeof onLockCallback === 'function') onLockCallback(this.isLocked);
+                return;
+            }
             this.ensureDOM();
 
             var banner = document.getElementById('finalStagePopupBanner');

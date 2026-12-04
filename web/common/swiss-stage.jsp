@@ -19,12 +19,18 @@
     String dbMatchesJson = "[]";
     String dbTournamentStatus = "DRAFT";
     String dbStage1Status = "PENDING";
+    String eloQualifierSeriesId = null, eloQualifierMainId = null;
 
     if (!safeTourneyId.isEmpty()) {
         try {
             TournamentDAO tDao = new TournamentDAO();
             Tournament t = tDao.getTournamentById(safeTourneyId);
             if (t != null) {
+                if ("QUALIFIER".equals(t.getSeriesEventType())
+                        && (!"MULTI_STAGE".equals(t.getTournamentType()) || currentStage == 2)) {
+                    eloQualifierSeriesId = t.getSeriesId();
+                    eloQualifierMainId = new dao.EloTournamentDAO().qualifierMainId(safeTourneyId);
+                }
                 if (t.getName() != null && !t.getName().trim().isEmpty()) {
                     tourneyName = t.getName();
                 }
@@ -36,7 +42,8 @@
                 }
             }
             ParticipantDAO pDao = new ParticipantDAO();
-            dbTeamsList = pDao.getTeamsByTournamentId(safeTourneyId);
+            dbTeamsList = eloQualifierMainId != null && currentStage == 2
+                    ? new dao.SingleEliminationDAO().getStage2TeamsList(safeTourneyId) : pDao.getTeamsByTournamentId(safeTourneyId);
             dao.SwissSystemDAO sDao = new dao.SwissSystemDAO();
             String jsonM = sDao.getMatchesJsonForFrontend(safeTourneyId, currentStage);
             if (jsonM != null && !jsonM.trim().isEmpty() && !jsonM.trim().equals("[]")) {
@@ -137,6 +144,13 @@
                 <jsp:param name="view2Label" value="Danh Sách Trận" />
             </jsp:include>
             <jsp:include page="/common/component/stage-finish-alert.jsp" />
+            <% if (eloQualifierMainId != null) { %>
+            <jsp:include page="/common/component/elo-qualifier-banner.jsp">
+                <jsp:param name="eloSeriesId" value="<%= eloQualifierSeriesId %>"/>
+                <jsp:param name="eloMainId" value="<%= eloQualifierMainId %>"/>
+                <jsp:param name="eloQualifierClosed" value='<%= "COMPLETED".equals(dbTournamentStatus) %>'/>
+            </jsp:include>
+            <% } %>
 
             <!-- SWISS TEAM COUNT ALERT BANNER (When team count != 16) -->
             <div id="swissInvalidTeamAlert" data-ui-style="swiss-stage-jsp-001" style="display: none;">
@@ -267,6 +281,6 @@
         <script src="${pageContext.request.contextPath}/js/empty-team-alert.js?v=<%= System.currentTimeMillis() %>"></script>
         <script src="${pageContext.request.contextPath}/js/swiss-stage-algorithm.js?v=<%= System.currentTimeMillis() %>"></script>
         <script src="${pageContext.request.contextPath}/js/round-control-helper.js?v=<%= System.currentTimeMillis() %>"></script>
-        <script src="${pageContext.request.contextPath}/js/swiss-stage.js?v=<%= System.currentTimeMillis() %>"></script>
+        <script src="${pageContext.request.contextPath}/js/swiss-stage.js?v=elo-qualifier-1"></script>
     </body>
 </html>

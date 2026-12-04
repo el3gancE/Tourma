@@ -88,6 +88,24 @@ public class GroupStageServlet extends HttpServlet {
                 if (tournamentId != null && !tournamentId.trim().isEmpty()) {
                     tournamentId = tournamentId.trim();
                     Tournament tourneyObj = tournamentDAO.getTournamentById(tournamentId);
+                    boolean eloQualifier = tourneyObj != null && "QUALIFIER".equals(tourneyObj.getSeriesEventType())
+                            && new dao.EloTournamentDAO().qualifierMainId(tournamentId) != null;
+                    String stageFormat = tourneyObj == null ? "" : stage == 2 ? tourneyObj.getStage2Format() : tourneyObj.getFormat();
+                    if (eloQualifier && "GSL".equals(stageFormat)) {
+                        try {
+                            new dao.GSLStageDAO().saveQualifierGroups(tournamentId, stage, groupAssignmentsJson);
+                            out.print("{\"status\":\"success\"}");
+                        } catch (IllegalArgumentException | IllegalStateException e) {
+                            response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                            out.print(SetupJson.encode(java.util.Map.of("status", "error", "message", e.getMessage())));
+                        }
+                        return;
+                    }
+                    if (stage == 2 && eloQualifier) {
+                        boolean saved = groupStageDAO.syncGroupsAndGroupTeams(tournamentId, stage, groupAssignmentsJson);
+                        out.print("{\"status\":\"" + (saved ? "success" : "error") + "\"}");
+                        return;
+                    }
                     String fmt = tourneyObj != null ? tourneyObj.getTournamentType() : "";
                     if (fmt == null) fmt = "";
                     String s1Format = tournamentDAO.getStage1Format(tournamentId);

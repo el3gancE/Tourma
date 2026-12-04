@@ -188,6 +188,8 @@ public class GSLStageDAO extends DBContext {
 
         TournamentDAO tDao = new TournamentDAO();
         Tournament tourney = tDao.getTournamentById(tournamentId);
+        if (tourney != null && "QUALIFIER".equals(tourney.getSeriesEventType())
+                && new EloTournamentDAO().qualifierMainId(tournamentId) != null) return;
 
         Map<String, List<Team>> groups = resolveGroupAssignments(tournamentId, allTeams, tourney);
         if (groups == null || groups.isEmpty())
@@ -253,62 +255,7 @@ public class GSLStageDAO extends DBContext {
                     }
                 }
 
-                int globalMatchSeq = 1;
-                for (Map.Entry<String, List<Team>> entry : groups.entrySet()) {
-                    String groupKey = entry.getKey();
-                    List<Team> groupTeams = entry.getValue();
-                    if (groupTeams == null || groupTeams.size() < 2)
-                        continue;
-
-                    String gPrefix = groupKey.replaceAll("[^a-zA-Z0-9]", "_").toUpperCase();
-                    if (gPrefix.isEmpty())
-                        gPrefix = "GA";
-                    String gId = "GRP_" + tournamentId + "_" + gPrefix;
-
-                    // 1. Sync groups table
-                    String insGroupSql = "IF NOT EXISTS (SELECT 1 FROM groups WHERE id = ?) "
-                            + "INSERT INTO groups (id, stage_id, group_name, qualified_slots_count) VALUES (?, ?, ?, ?) "
-                            + "ELSE UPDATE groups SET stage_id = ?, group_name = ?, qualified_slots_count = ? WHERE id = ?";
-                    try (PreparedStatement psG = conn.prepareStatement(insGroupSql)) {
-                        psG.setString(1, gId);
-                        psG.setString(2, gId);
-                        psG.setString(3, stageId);
-                        psG.setString(4, groupKey);
-                        psG.setInt(5, advancePerGroup);
-                        psG.setString(6, stageId);
-                        psG.setString(7, groupKey);
-                        psG.setInt(8, advancePerGroup);
-                        psG.setString(9, gId);
-                        psG.executeUpdate();
-                    }
-
-                    // 2. Sync group_teams table
-                    try (PreparedStatement psDelGT = conn
-                            .prepareStatement("DELETE FROM group_teams WHERE group_id = ?")) {
-                        psDelGT.setString(1, gId);
-                        psDelGT.executeUpdate();
-                    }
-                    try (PreparedStatement psGT = conn.prepareStatement(
-                            "INSERT INTO group_teams (id, group_id, team_id, seed_in_group, rank_in_group) VALUES (?, ?, ?, ?, ?)")) {
-                        for (int tIdx = 0; tIdx < groupTeams.size(); tIdx++) {
-                            Team gt = groupTeams.get(tIdx);
-                            if (gt.getId() == null)
-                                continue;
-                            psGT.setString(1, "GT_" + gId + "_" + (tIdx + 1));
-                            psGT.setString(2, gId);
-                            psGT.setString(3, gt.getId());
-                            psGT.setInt(4, tIdx + 1);
-                            psGT.setInt(5, tIdx + 1);
-                            psGT.addBatch();
-                        }
-                        psGT.executeBatch();
-                    }
-
-                    // 3. Generate matches linked to gId
-                    globalMatchSeq = generateAndInsertGSLGroupMatches(conn, tournamentId, stageId, gId, groupKey,
-                            groupTeams, advancePerGroup, globalMatchSeq);
-                }
-
+                insertGroupDraw(conn, tournamentId, stageId, groups, advancePerGroup, stageOrder);
                 conn.commit();
             } catch (Exception ex) {
                 conn.rollback();
@@ -317,6 +264,161 @@ public class GSLStageDAO extends DBContext {
         } catch (Exception e) {
             e.printStackTrace();
         }
+    }
+
+    private void insertGroupDraw(Connection conn, String tournamentId, String stageId,
+            Map<String, List<Team>> groups, int advancePerGroup, int stageOrder) throws Exception {
+        String stageSuffix = stageOrder > 1 ? "_S" + stageOrder : "";
+        int globalMatchSeq = 1;
+        for (Map.Entry<String, List<Team>> entry : groups.entrySet()) {
+            String groupKey = entry.getKey();
+            List<Team> groupTeams = entry.getValue();
+            if (groupTeams == null || groupTeams.size() < 2)
+                continue;
+
+            String gPrefix = groupKey.replaceAll("[^a-zA-Z0-9]", "_").toUpperCase();
+            if (gPrefix.isEmpty())
+                gPrefix = "GA";
+            String gId = TournamentDAO.boundedGroupKey("GRP_" + tournamentId + stageSuffix + "_" + gPrefix);
+
+            // 1. Sync groups table
+            String insGroupSql = "IF NOT EXISTS (SELECT 1 FROM groups WHERE id = ?) "
+                    + "INSERT INTO groups (id, stage_id, group_name, qualified_slots_count) VALUES (?, ?, ?, ?) "
+                    + "ELSE UPDATE groups SET stage_id = ?, group_name = ?, qualified_slots_count = ? WHERE id = ?";
+            try (PreparedStatement psG = conn.prepareStatement(insGroupSql)) {
+                psG.setString(1, gId);
+                psG.setString(2, gId);
+                psG.setString(3, stageId);
+                psG.setString(4, groupKey);
+                psG.setInt(5, advancePerGroup);
+                psG.setString(6, stageId);
+                psG.setString(7, groupKey);
+                psG.setInt(8, advancePerGroup);
+                psG.setString(9, gId);
+                psG.executeUpdate();
+            }
+
+            // 2. Sync group_teams table
+            try (PreparedStatement psDelGT = conn
+                    .prepareStatement("DELETE FROM group_teams WHERE group_id = ?")) {
+                psDelGT.setString(1, gId);
+                psDelGT.executeUpdate();
+            }
+            try (PreparedStatement psGT = conn.prepareStatement(
+                    "INSERT INTO group_teams (id, group_id, team_id, seed_in_group, rank_in_group) VALUES (?, ?, ?, ?, ?)")) {
+                for (int tIdx = 0; tIdx < groupTeams.size(); tIdx++) {
+                    Team gt = groupTeams.get(tIdx);
+                    if (gt.getId() == null)
+                        continue;
+                    psGT.setString(1, TournamentDAO.boundedGroupKey("GT_" + gId + "_" + (tIdx + 1)));
+                    psGT.setString(2, gId);
+                    psGT.setString(3, gt.getId());
+                    psGT.setInt(4, tIdx + 1);
+                    psGT.setInt(5, tIdx + 1);
+                    psGT.addBatch();
+                }
+                psGT.executeBatch();
+            }
+
+            // 3. Generate matches linked to gId
+            globalMatchSeq = generateAndInsertGSLGroupMatches(conn, tournamentId, stageId, gId, groupKey,
+                    groupTeams, advancePerGroup, globalMatchSeq, stageSuffix);
+        }
+    }
+
+    static boolean validQualifierLayout(int teamCount, int groupCount, int seats) {
+        int groupSize = groupCount > 0 ? teamCount / groupCount : 0;
+        int perGroup = groupCount > 0 ? seats / groupCount : 0;
+        return groupCount >= 2 && groupCount <= 32 && service.CountAdvanceTeamService.isPowerOfTwo(groupCount)
+                && teamCount % groupCount == 0 && seats % groupCount == 0
+                && Set.of(4, 8, 16, 32).contains(groupSize) && perGroup > 0 && perGroup < groupSize
+                && (perGroup == 1 || service.CountAdvanceTeamService.isPowerOfTwo(perGroup));
+    }
+
+    public void saveQualifierGroups(String tournamentId, int stage, String assignments) throws Exception {
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                TournamentDAO.assertStageEditable(conn, tournamentId, stage);
+                String stageId;
+                int seats;
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        SELECT s.id, CASE WHEN t.tournament_type='MULTI_STAGE' AND s.stage_order=1
+                               THEN t.advancing_seats_count ELSE q.seat_count END
+                        FROM tournament_stages s JOIN tournaments t ON t.id=s.tournament_id
+                        JOIN elo_qualifiers q ON q.qualifier_id=t.id
+                        WHERE t.id=? AND s.stage_order=? AND s.format='GSL'
+                        """)) {
+                    ps.setString(1, tournamentId); ps.setInt(2, stage);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) throw new IllegalArgumentException("Giai đoạn này không có thể thức GSL.");
+                        stageId = rs.getString(1); seats = rs.getInt(2);
+                    }
+                }
+                List<Team> roster = qualifierStageRoster(conn, tournamentId, stage);
+                Map<String, List<Team>> groups = parseGroupAssignments(assignments, roster);
+                if (!validQualifierLayout(roster.size(), groups.size(), seats)
+                        || groups.values().stream().anyMatch(group -> group.size() != roster.size() / groups.size())) {
+                    throw new IllegalArgumentException("GSL cần các bảng bằng nhau. Chia số suất đều cho các bảng, với 1, 2, 4, 8 hoặc 16 suất mỗi bảng.");
+                }
+                Set<String> eligible = new HashSet<>(), assigned = new HashSet<>();
+                roster.forEach(team -> eligible.add(team.getId()));
+                for (List<Team> group : groups.values()) {
+                    for (Team team : group) {
+                        if (!eligible.contains(team.getId()) || !assigned.add(team.getId())) {
+                            throw new IllegalArgumentException("Mỗi đội của giai đoạn phải thuộc đúng một bảng.");
+                        }
+                    }
+                }
+                if (!assigned.equals(eligible)) throw new IllegalArgumentException("Chưa chia bảng cho tất cả các đội.");
+
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT TOP 1 id FROM matches WHERE stage_id=? AND (score1 IS NOT NULL OR score2 IS NOT NULL)")) {
+                    ps.setString(1, stageId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) throw new IllegalStateException("GSL đã có kết quả. Hãy reset giai đoạn trước khi chia lại.");
+                    }
+                }
+                for (String sql : List.of(
+                        "UPDATE matches SET next_match_id=NULL, loser_next_match_id=NULL WHERE stage_id=?",
+                        "DELETE FROM matches WHERE stage_id=?",
+                        "DELETE FROM group_teams WHERE group_id IN (SELECT id FROM groups WHERE stage_id=?)",
+                        "DELETE FROM groups WHERE stage_id=?")) {
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setString(1, stageId); ps.executeUpdate();
+                    }
+                }
+                insertGroupDraw(conn, tournamentId, stageId, groups, seats / groups.size(), stage);
+                conn.commit();
+            } catch (Exception e) {
+                conn.rollback();
+                throw e;
+            }
+        }
+        TournamentDAO.clearTournamentCache(tournamentId);
+    }
+
+    private List<Team> qualifierStageRoster(Connection conn, String tournamentId, int stage) throws Exception {
+        String sql = stage == 1
+                ? "SELECT id, raw_name, original_seed AS seed FROM teams WHERE tournament_id=? ORDER BY original_seed,id"
+                : """
+                    SELECT tm.id, tm.raw_name, COALESCE(s.seed, tm.original_seed) AS seed
+                    FROM tournaments t CROSS APPLY OPENJSON(t.stage2_teams) WITH (id VARCHAR(50), seed INT) s
+                    JOIN teams tm ON tm.id=s.id AND tm.tournament_id=t.id
+                    WHERE t.id=? ORDER BY COALESCE(s.seed, tm.original_seed),tm.id
+                    """;
+        List<Team> roster = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, tournamentId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Team team = new Team();
+                    team.setId(rs.getString("id")); team.setRawName(rs.getString("raw_name"));
+                    team.setOriginalSeed(rs.getInt("seed")); roster.add(team);
+                }
+            }
+        }
+        return roster;
     }
 
     public static String getGroupSuffix(int index) {
@@ -512,7 +614,7 @@ public class GSLStageDAO extends DBContext {
     }
 
     private int generateAndInsertGSLGroupMatches(Connection conn, String tournamentId, String stageId,
-            String groupId, String groupName, List<Team> teams, int advanceCount, int startSeq) throws Exception {
+            String groupId, String groupName, List<Team> teams, int advanceCount, int startSeq, String stageSuffix) throws Exception {
         int n = teams != null ? teams.size() : 0;
         int bracketSize = nextPowerOfTwo(n);
         if (bracketSize < 4) bracketSize = 4;
@@ -545,7 +647,7 @@ public class GSLStageDAO extends DBContext {
         for (int r = 1; r <= cutUbRounds; r++) {
             List<GslMatchNode> roundNodes = new ArrayList<>();
             for (int m = 1; m <= curUbMatches; m++) {
-                String mId = tournamentId + "_" + gPrefix + "_UB_R" + r + "_M" + m;
+                String mId = tournamentId + stageSuffix + "_" + gPrefix + "_UB_R" + r + "_M" + m;
                 GslMatchNode node = new GslMatchNode();
                 node.id = mId;
                 node.tournamentId = tournamentId;
@@ -605,7 +707,7 @@ public class GSLStageDAO extends DBContext {
             for (int lr = 1; lr <= totalLbRounds; lr++) {
                 List<GslMatchNode> roundNodes = new ArrayList<>();
                 for (int lm = 1; lm <= curLbMatches; lm++) {
-                    String lbId = tournamentId + "_" + gPrefix + "_LB_R" + lr + "_M" + lm;
+                    String lbId = tournamentId + stageSuffix + "_" + gPrefix + "_LB_R" + lr + "_M" + lm;
                     GslMatchNode node = new GslMatchNode();
                     node.id = lbId;
                     node.tournamentId = tournamentId;
@@ -697,7 +799,7 @@ public class GSLStageDAO extends DBContext {
 
         // 4. Grand Final for isSingleWinner
         if (isSingleWinner) {
-            String gfId = tournamentId + "_" + gPrefix + "_GF_R1_M1";
+            String gfId = tournamentId + stageSuffix + "_" + gPrefix + "_GF_R1_M1";
             GslMatchNode gfNode = new GslMatchNode();
             gfNode.id = gfId;
             gfNode.tournamentId = tournamentId;

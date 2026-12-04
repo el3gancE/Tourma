@@ -636,6 +636,7 @@
                     else if (s2Fmt === 'DOUBLE_ELIMINATION') page = 'double-elimination.jsp';
                     else if (s2Fmt === 'ROUND_ROBIN') page = 'round-robin.jsp';
                     else if (s2Fmt === 'GROUP_STAGE') page = 'group-stage.jsp';
+                    else if (s2Fmt === 'GSL') page = 'gsl.jsp';
                     else if (s2Fmt === 'SWISS' || s2Fmt === 'SWISS_LITE') page = 'swiss-stage.jsp';
                 }
             } catch (e) {}

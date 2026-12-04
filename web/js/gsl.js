@@ -2063,6 +2063,10 @@
          * Check if stage or entire tournament has completed
          */
         checkTournamentCompletion: function () {
+            if (document.getElementById('eloQualifierBanner')) {
+                this.updateRoundRandomButtons();
+                return;
+            }
             var self = this;
 
             // 1. Stage 1 Multi-Stage tournament (or if cutTarget > 0)

@@ -21,6 +21,10 @@
     int cutTarget = (tourney != null) ? tourney.getAdvancingSeatsCount() : 0;
 
     int currentStage = "2".equals(request.getParameter("stage")) ? 2 : 1;
+    String eloQualifierSeriesId = tourney == null ? null : tourney.getSeriesId();
+    String eloQualifierMainId = tourney != null && "QUALIFIER".equals(tourney.getSeriesEventType())
+            && (!"MULTI_STAGE".equals(tournamentType) || currentStage == 2)
+            ? new dao.EloTournamentDAO().qualifierMainId(tournamentId) : null;
     String dbMultiStageConfig = tourney == null ? null : tourney.getMultiStageConfig();
     ParticipantDAO pDao = new ParticipantDAO();
     List<Team> dbTeamsList = null;
@@ -128,6 +132,13 @@
             </div>
         </div>
             <jsp:include page="/common/component/stage-finish-alert.jsp" />
+            <% if (eloQualifierMainId != null) { %>
+            <jsp:include page="/common/component/elo-qualifier-banner.jsp">
+                <jsp:param name="eloSeriesId" value="<%= eloQualifierSeriesId %>"/>
+                <jsp:param name="eloMainId" value="<%= eloQualifierMainId %>"/>
+                <jsp:param name="eloQualifierClosed" value='<%= "COMPLETED".equals(dbTournamentStatus) %>'/>
+            </jsp:include>
+            <% } %>
 
         <!-- CONTAINER FOR EMPTY TEAM ALERT -->
         <div id="gsEmptyAlertContainer" data-ui-style="group-stage-jsp-006" style="display: none;"></div>
