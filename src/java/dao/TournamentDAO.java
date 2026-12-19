@@ -157,18 +157,21 @@ public class TournamentDAO {
             + "\"guest\":{\"alive\":"+alive[2]+",\"total\":"+totals[2]+"}}";
     }
 
+    private static final String MATCH_WRITE_OPTIONS = " OPTION (LOOP JOIN, MAXDOP 1)";
+
     /** Reset the selected stage and its dependants without touching earlier stages. */
     public boolean resetStageMatches(String tournamentId, int stage) {
         if (tournamentId == null || (stage != 1 && stage != 2)) return false;
         try (Connection conn = new DBContext().getConnection()) {
             conn.setAutoCommit(false);
             assertStageEditable(conn, tournamentId, stage);
+            EloTournamentDAO.enableFinalCutOnReset(conn, tournamentId);
             String scope = "tournament_id = ? AND (stage_id IN (SELECT id FROM tournament_stages WHERE tournament_id = ? AND stage_order >= ?) OR (stage_id IS NULL AND ? = 1))";
-            try (PreparedStatement ps = conn.prepareStatement("UPDATE matches SET next_match_id = NULL, loser_next_match_id = NULL WHERE " + scope)) {
-                bindResetScope(ps, tournamentId, stage); ps.executeUpdate();
-            }
-            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM matches WHERE " + scope)) {
-                bindResetScope(ps, tournamentId, stage); ps.executeUpdate();
+            for (String sql : matchRemovalSteps(scope)) {
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    bindResetScope(ps, tournamentId, stage);
+                    ps.executeUpdate();
+                }
             }
             String sql = stage == 1
                 ? "UPDATE tournaments SET status = 'DRAFT', champion_name = NULL, stage1_status = 'PENDING', stage2_teams = NULL WHERE id = ?"
@@ -179,6 +182,14 @@ public class TournamentDAO {
             service.RollingWindowPointService.clearAllCaches();
             return true; // Each format initializes its bracket on the next GET.
         } catch (Exception e) { e.printStackTrace(); return false; }
+    }
+
+    private static List<String> matchRemovalSteps(String scope) {
+        // Only detach populated bracket links. The DELETE removes the team references with each row.
+        return List.of(
+                "UPDATE matches SET next_match_id = NULL WHERE " + scope + " AND next_match_id IS NOT NULL" + MATCH_WRITE_OPTIONS,
+                "UPDATE matches SET loser_next_match_id = NULL WHERE " + scope + " AND loser_next_match_id IS NOT NULL" + MATCH_WRITE_OPTIONS,
+                "DELETE FROM matches WHERE " + scope + MATCH_WRITE_OPTIONS);
     }
 
     private static void bindResetScope(PreparedStatement ps, String id, int stage) throws java.sql.SQLException {
@@ -310,6 +321,10 @@ public class TournamentDAO {
 
     /** Validate persisted results under tournament/match locks before committing completion. */
     public static boolean hasCompleteFinalSchedule(Connection conn, String tournamentId, boolean multi) throws java.sql.SQLException {
+        return hasCompleteFinalSchedule(conn, tournamentId, multi, 0);
+    }
+
+    private static boolean hasCompleteFinalSchedule(Connection conn, String tournamentId, boolean multi, int cutSeats) throws java.sql.SQLException {
         int stage = multi ? 2 : 1;
         String format;
         try (PreparedStatement ps = conn.prepareStatement("SELECT format FROM tournament_stages WHERE tournament_id=? AND stage_order=?")) {
@@ -380,8 +395,14 @@ public class TournamentDAO {
         }
         if (realMatches == 0 || scheduledTeams.size() != participants) return false;
         // Also reject a partially generated schedule whose existing games all happen to be finished.
-        if ("SINGLE_ELIMINATION".equals(format)) return realMatches >= participants - 1;
-        if ("DOUBLE_ELIMINATION".equals(format)) return hasGrandFinal && realMatches >= 2L * participants - 2;
+        if ("SINGLE_ELIMINATION".equals(format)) {
+            if (cutSeats > 1) return realMatches == participants - cutSeats;
+            return realMatches >= participants - 1;
+        }
+        if ("DOUBLE_ELIMINATION".equals(format)) {
+            if (cutSeats > 1) return !hasGrandFinal && realMatches == 2L * participants - 3L * cutSeats / 2;
+            return hasGrandFinal && realMatches >= 2L * participants - 2;
+        }
         if ("ROUND_ROBIN".equals(format)) return realMatches >= (long) participants * (participants - 1) / 2;
         if (format.contains("SWISS")) {
             return participants == 16 && realMatches == 33 && rounds.size() == 5
@@ -398,11 +419,17 @@ public class TournamentDAO {
     private List<CutTeam> qualifiedCutTeams(Connection conn, String id, int stage, int finalSeats) throws java.sql.SQLException {
         String format;
         int target;
-        try (PreparedStatement ps = conn.prepareStatement("SELECT t.advancing_seats_count, s.format FROM tournaments t JOIN tournament_stages s ON s.tournament_id = t.id AND s.stage_order = ? WHERE t.id = ? AND (t.tournament_type = 'MULTI_STAGE' OR ? > 0)")) {
+        boolean eloFinalCut;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT t.advancing_seats_count, s.format, "
+                + EloTournamentDAO.FINAL_CUT_SEATS_SQL + " AS elo_final_cut FROM tournaments t "
+                + "JOIN tournament_stages s ON s.tournament_id = t.id AND s.stage_order = ? "
+                + "WHERE t.id = ? AND (t.tournament_type = 'MULTI_STAGE' OR ? > 0)")) {
             ps.setInt(1, stage); ps.setString(2, id); ps.setInt(3, finalSeats);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new IllegalStateException("Giải không phải multistage.");
                 target = finalSeats > 0 ? finalSeats : rs.getInt(1); format = rs.getString(2).toUpperCase(Locale.ROOT);
+                eloFinalCut = finalSeats > 1 && finalSeats == rs.getInt("elo_final_cut")
+                        && ("SINGLE_ELIMINATION".equals(format) || "DOUBLE_ELIMINATION".equals(format));
             }
         }
         if (stage == 2) assertStage2Ready(conn, id, stage);
@@ -448,7 +475,10 @@ public class TournamentDAO {
                 throw new IllegalStateException("Cần hoàn thành lịch thi đấu của tất cả các bảng GSL trước khi chốt suất.");
             }
         }
-        if (finalSeats > 0 && ("SINGLE_ELIMINATION".equals(format) || "DOUBLE_ELIMINATION".equals(format))) {
+        if (eloFinalCut && !hasCompleteFinalSchedule(conn, id, stage == 2, target)) {
+            throw new IllegalStateException("Cần hoàn thành các trận trong nhánh vòng loại trước khi chốt suất.");
+        }
+        if (finalSeats > 0 && !eloFinalCut && ("SINGLE_ELIMINATION".equals(format) || "DOUBLE_ELIMINATION".equals(format))) {
             if (finalSeats >= teams.size() || !hasCompleteFinalSchedule(conn, id, stage == 2)) {
                 throw new IllegalStateException("Cần hoàn thành toàn bộ nhánh đấu trước khi chốt suất.");
             }
@@ -876,13 +906,7 @@ public class TournamentDAO {
         return value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t");
     }
 
-    public static final String TOURNAMENT_SELECT_QUERY =
-        "SELECT t.*, " +
-        "(SELECT TOP 1 format FROM tournament_stages WHERE tournament_id = t.id ORDER BY stage_order ASC) AS stage_format, " +
-        "(SELECT TOP 1 format FROM tournament_stages WHERE tournament_id = t.id AND stage_order = 2 ORDER BY id) AS stage2_format, " +
-        "(SELECT COUNT(*) FROM teams WHERE tournament_id = t.id) AS team_count, " +
-        "ISNULL(ms.total_matches,0) AS total_matches, ISNULL(ms.completed_matches,0) AS completed_matches, " +
-        "ISNULL(ms.stage1_total_matches,0) AS stage1_total_matches, " +
+    private static final String TOURNAMENT_CHAMPION_SQL =
         "(SELECT TOP 1 tm.raw_name FROM matches m " +
         " LEFT JOIN tournament_stages ts ON m.stage_id = ts.id " +
         " JOIN teams tm ON m.winner_id = tm.id " +
@@ -901,6 +925,15 @@ public class TournamentDAO {
         "        WHEN m.bracket_type = 'GRAND_FINAL' OR m.match_code LIKE N'%Chung Kết%' OR m.id LIKE '%_GF_%' THEN 90 " +
         "        ELSE 0 END DESC, " +
         "   m.round_number DESC, m.match_order DESC) AS db_champion_name ";
+
+    public static final String TOURNAMENT_SELECT_QUERY =
+        "SELECT t.*, " +
+        "(SELECT TOP 1 format FROM tournament_stages WHERE tournament_id = t.id ORDER BY stage_order ASC) AS stage_format, " +
+        "(SELECT TOP 1 format FROM tournament_stages WHERE tournament_id = t.id AND stage_order = 2 ORDER BY id) AS stage2_format, " +
+        "(SELECT COUNT(*) FROM teams WHERE tournament_id = t.id) AS team_count, " +
+        "ISNULL(ms.total_matches,0) AS total_matches, ISNULL(ms.completed_matches,0) AS completed_matches, " +
+        "ISNULL(ms.stage1_total_matches,0) AS stage1_total_matches, " +
+        TOURNAMENT_CHAMPION_SQL;
 
     // Aggregate only the selected tournament's matches. A global GROUP BY forced
     // unrelated list/detail requests to compete for large SQL memory grants.
@@ -1152,6 +1185,48 @@ public class TournamentDAO {
         return null;
     }
 
+    public List<Tournament> getSeriesDashboardTournaments(String seriesId) {
+        List<Tournament> result = new ArrayList<>();
+        String sql = """
+                SELECT t.id, t.name, t.tier_name, t.tournament_index_in_series,
+                    CASE WHEN t.status IN ('COMPLETED','FINISHED') THEN 'COMPLETED'
+                         WHEN t.status IN ('ONGOING','IN_PROGRESS') OR EXISTS (
+                             SELECT 1 FROM matches m WHERE m.tournament_id=t.id
+                               AND (m.is_bye=0 OR m.is_bye IS NULL)
+                               AND (m.status IN ('FINISHED','COMPLETED','DONE') OR m.winner_id IS NOT NULL
+                                   OR (m.score1 IS NOT NULL AND m.score2 IS NOT NULL))
+                         ) THEN 'IN_PROGRESS' ELSE 'INCOMING' END AS dashboard_status,
+                    NULLIF(LTRIM(RTRIM(t.champion_name)), N'') AS champion_name,
+                """ + TOURNAMENT_CHAMPION_SQL + """
+                FROM tournaments t WHERE t.series_id=?
+                ORDER BY t.tournament_index_in_series, t.created_at, t.id OPTION (MAXDOP 1)
+                """;
+        try (Connection conn = new DBContext().getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, seriesId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Tournament tournament = new Tournament();
+                    tournament.setId(rs.getString("id"));
+                    tournament.setName(rs.getString("name"));
+                    tournament.setTierName(rs.getString("tier_name"));
+                    tournament.setTournamentIndexInSeries(rs.getInt("tournament_index_in_series"));
+                    String status = rs.getString("dashboard_status");
+                    tournament.setStatus(status);
+                    if ("COMPLETED".equals(status)) {
+                        String champion = rs.getString("champion_name");
+                        tournament.setChampionName(champion != null ? champion : rs.getString("db_champion_name"));
+                    }
+                    result.add(tournament);
+                }
+            }
+        } catch (Exception e) {
+            java.util.logging.Logger.getLogger(TournamentDAO.class.getName())
+                    .log(java.util.logging.Level.WARNING, "Cannot load Series dashboard events", e);
+        }
+        return result;
+    }
+
     public List<Tournament> getTournamentsBySeriesId(String seriesId) {
         List<Tournament> list = new ArrayList<>();
         if (seriesId == null || seriesId.trim().isEmpty()) return list;
@@ -1338,105 +1413,56 @@ public class TournamentDAO {
 
     public boolean deleteTournament(String id) {
         if (id == null || id.trim().isEmpty()) return false;
-        String tid = id.trim();
+        String tournamentId = id.trim();
+        List<String> deleteSteps = new ArrayList<>(List.of(
+                "UPDATE tournaments SET linked_qualifier_tournament_id = NULL WHERE linked_qualifier_tournament_id = ?",
+                "DELETE FROM series_tournament_history WHERE tournament_id = ?",
+                "IF OBJECT_ID(N'dbo.tournament_placement_points', N'U') IS NOT NULL DELETE FROM tournament_placement_points WHERE tournament_id = ?",
+                "IF OBJECT_ID(N'dbo.stage_participants', N'U') IS NOT NULL DELETE FROM stage_participants WHERE tournament_id = ?"));
+        deleteSteps.addAll(matchRemovalSteps("tournament_id = ?"));
+        deleteSteps.addAll(List.of(
+                "DELETE FROM group_teams WHERE group_id IN (SELECT g.id FROM groups g JOIN tournament_stages s ON s.id=g.stage_id WHERE s.tournament_id = ?)",
+                "DELETE FROM group_teams WHERE team_id IN (SELECT id FROM teams WHERE tournament_id = ?)",
+                "DELETE FROM groups WHERE stage_id IN (SELECT id FROM tournament_stages WHERE tournament_id = ?)",
+                "UPDATE teams SET current_stage_id = NULL WHERE tournament_id = ? AND current_stage_id IS NOT NULL",
+                "DELETE FROM teams WHERE tournament_id = ?",
+                "DELETE FROM tournament_stages WHERE tournament_id = ?",
+                "DELETE FROM tournaments WHERE id = ?"));
 
-        String sqlUpdateTourneys = "UPDATE tournaments SET linked_qualifier_tournament_id = NULL WHERE linked_qualifier_tournament_id = ?";
-        String sqlHistory = "DELETE FROM series_tournament_history WHERE tournament_id = ?";
-        String sqlPlacementPoints = "DELETE FROM tournament_placement_points WHERE tournament_id = ?";
-        String sqlStageParticipants = "DELETE FROM stage_participants WHERE tournament_id = ?";
-        String sqlUpdateMatches = "UPDATE matches SET next_match_id = NULL, loser_next_match_id = NULL, team1_id = NULL, team2_id = NULL, winner_id = NULL, loser_id = NULL WHERE tournament_id = ?";
-        String sqlMatches = "DELETE FROM matches WHERE tournament_id = ?";
-        String sqlGroupTeams1 = "DELETE FROM group_teams WHERE group_id IN (SELECT g.id FROM groups g JOIN tournament_stages s ON g.stage_id = s.id WHERE s.tournament_id = ?)";
-        String sqlGroupTeams2 = "DELETE FROM group_teams WHERE team_id IN (SELECT id FROM teams WHERE tournament_id = ?)";
-        String sqlGroups = "DELETE FROM groups WHERE stage_id IN (SELECT id FROM tournament_stages WHERE tournament_id = ?)";
-        String sqlUpdateTeams = "UPDATE teams SET current_stage_id = NULL WHERE tournament_id = ?";
-        String sqlTeams = "DELETE FROM teams WHERE tournament_id = ?";
-        String sqlStages = "DELETE FROM tournament_stages WHERE tournament_id = ?";
-        String sqlTourney = "DELETE FROM tournaments WHERE id = ?";
-        DBContext db = new DBContext();
-
-        try (Connection conn = db.getConnection()) {
+        try (Connection conn = new DBContext().getConnection()) {
             conn.setAutoCommit(false);
-            String phaseSeries=null;
-            try(PreparedStatement phaseQuery=conn.prepareStatement("SELECT series_id FROM tournaments WHERE id=?")){phaseQuery.setString(1,tid);try(ResultSet rs=phaseQuery.executeQuery()){if(rs.next())phaseSeries=rs.getString(1);}}
             try {
-                try (PreparedStatement ps = conn.prepareStatement(sqlUpdateTourneys)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlHistory)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlPlacementPoints)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlStageParticipants)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlUpdateMatches)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlMatches)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlGroupTeams1)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlGroupTeams2)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlGroups)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlUpdateTeams)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlTeams)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                try (PreparedStatement ps = conn.prepareStatement(sqlStages)) {
-                    ps.setString(1, tid);
-                    ps.executeUpdate();
-                } catch (Exception ignore) {}
-
-                int rows = 0;
-                try (PreparedStatement ps = conn.prepareStatement(sqlTourney)) {
-                    ps.setString(1, tid);
-                    rows = ps.executeUpdate();
+                String seriesId;
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT series_id FROM tournaments WITH (UPDLOCK, HOLDLOCK) WHERE id=?")) {
+                    ps.setString(1, tournamentId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            conn.rollback();
+                            return false;
+                        }
+                        seriesId = rs.getString(1);
+                    }
                 }
 
-                if(phaseSeries!=null)SeriesDAO.synchronizePhaseMetadata(conn,phaseSeries,null,null);
+                for (String sql : deleteSteps) {
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setString(1, tournamentId);
+                        ps.executeUpdate();
+                    }
+                }
+                if (seriesId != null) SeriesDAO.synchronizePhaseMetadata(conn, seriesId, null, null);
                 conn.commit();
-                return rows > 0;
-            } catch (Exception ex) {
+                return true;
+            } catch (Exception e) {
                 conn.rollback();
-                throw ex;
+                throw e;
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            java.util.logging.Logger.getLogger(TournamentDAO.class.getName())
+                    .log(java.util.logging.Level.WARNING, "Tournament deletion rolled back", e);
+            return false;
         }
-        return false;
     }
 
     public boolean createSubTournamentInSeries(Tournament t) {

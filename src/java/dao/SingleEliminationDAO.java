@@ -38,7 +38,7 @@ public class SingleEliminationDAO extends DBContext {
         int stoppingRound = 0;
         if (cutTarget > 1) {
             ParticipantDAO pDao = new ParticipantDAO();
-            List<Team> teams = pDao.getTeamsByTournamentId(tournamentId);
+            List<Team> teams = stageOrder == 2 ? getStage2TeamsList(tournamentId) : pDao.getTeamsByTournamentId(tournamentId);
             int n = (teams != null) ? teams.size() : 16;
             if (cutTarget < n) {
                 stoppingRound = service.CountAdvanceTeamService.calculateStoppingRoundSE(n, cutTarget);
@@ -123,8 +123,9 @@ public class SingleEliminationDAO extends DBContext {
     }
 
     public int getTournamentCutTarget(String tournamentId, int stageOrder) {
-        if (tournamentId == null || tournamentId.trim().isEmpty() || stageOrder != 1) return 0;
-        String sql = "SELECT tournament_type, advancing_seats_count FROM tournaments WHERE id = ?";
+        if (tournamentId == null || tournamentId.trim().isEmpty() || stageOrder < 1 || stageOrder > 2) return 0;
+        String sql = "SELECT t.tournament_type, t.advancing_seats_count, " + EloTournamentDAO.FINAL_CUT_SEATS_SQL
+                + " AS elo_final_cut FROM tournaments t WHERE t.id = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, tournamentId);
@@ -132,9 +133,9 @@ public class SingleEliminationDAO extends DBContext {
                 if (rs.next()) {
                     String type = rs.getString("tournament_type");
                     int advancing = rs.getInt("advancing_seats_count");
-                    if ("MULTI_STAGE".equalsIgnoreCase(type) && advancing > 1) {
-                        return advancing;
-                    }
+                    boolean multi = "MULTI_STAGE".equalsIgnoreCase(type);
+                    if (multi && stageOrder == 1) return advancing > 1 ? advancing : 0;
+                    if (stageOrder == (multi ? 2 : 1)) return rs.getInt("elo_final_cut");
                 }
             }
         } catch (Exception ignore) {}
@@ -156,7 +157,7 @@ public class SingleEliminationDAO extends DBContext {
         int stoppingRound = 0;
         if (cutTarget > 1) {
             ParticipantDAO pDao = new ParticipantDAO();
-            List<Team> teams = pDao.getTeamsByTournamentId(tournamentId);
+            List<Team> teams = stageOrder == 2 ? getStage2TeamsList(tournamentId) : pDao.getTeamsByTournamentId(tournamentId);
             int n = (teams != null) ? teams.size() : 16;
             if (cutTarget < n) {
                 stoppingRound = service.CountAdvanceTeamService.calculateStoppingRoundSE(n, cutTarget);
@@ -463,12 +464,12 @@ public class SingleEliminationDAO extends DBContext {
         if (n < 2) return;
 
         int cutTarget = getTournamentCutTarget(tournamentId, stageOrder);
-        boolean isCutStage = (stageOrder == 1 && cutTarget > 1 && cutTarget < n);
+        boolean isCutStage = cutTarget > 1 && cutTarget < n;
 
         String stageId = lookupOrCreateStageId(tournamentId, stageOrder);
 
         Integer configuredSeeds = stageOrder == 1 ? new TournamentDAO().getTopSeedCount(tournamentId) : null;
-        List<Team> initialSlots = stageOrder == 1
+        List<Team> initialSlots = stageOrder == 1 || isCutStage
                 ? service.SECutService.drawInitialSlots(teams, configuredSeeds == null ? 0 : configuredSeeds,
                     new TournamentDAO().isClassicDraw(tournamentId)) : null;
 
@@ -478,22 +479,9 @@ public class SingleEliminationDAO extends DBContext {
         String drawId=java.util.UUID.randomUUID().toString().substring(0,8);
 
         if (isCutStage) {
-            // Cut branches use contiguous sections of the same persisted opening draw.
-            List<List<Team>> branches = new ArrayList<>();
-            int branchSize = initialSlots.size() / cutTarget;
-            if (branchSize < 2 || initialSlots.size() % cutTarget != 0)
-                throw new IllegalStateException("Số nhánh cut SE không hợp lệ.");
-            for (int i = 0; i < cutTarget; i++)
-                branches.add(new ArrayList<>(initialSlots.subList(i * branchSize, (i + 1) * branchSize)));
-
-            // Determine branch max size & power-of-2 depth
-            int maxM = 0;
-            for (List<Team> b : branches) if (b.size() > maxM) maxM = b.size();
-
-            int pMax = 1;
-            while (pMax < maxM) pMax *= 2;
-            if (pMax < 2) pMax = 2;
-            int totalRounds = (int) (Math.log(pMax) / Math.log(2));
+            int totalRounds = service.CountAdvanceTeamService.calculateStoppingRoundSE(n, cutTarget);
+            int pMax = 1 << totalRounds;
+            List<List<Team>> branches = service.SECutService.splitOpeningDraw(initialSlots, cutTarget, pMax);
 
 
             // Collect nodes by round across all branches so they stay ordered top-to-bottom
@@ -511,7 +499,8 @@ public class SingleEliminationDAO extends DBContext {
 
                     for (int i = 0; i < currentRoundMatches; i++) {
                         DbMatchNode node = new DbMatchNode();
-                        node.id = "M_" + tournamentId + "_B" + (bIdx + 1) + "_R" + r + "_" + matchSeq++;
+                        node.id = "M_" + tournamentId + (stageOrder == 2 ? "_S2_" + drawId : "")
+                                + "_B" + (bIdx + 1) + "_R" + r + "_" + matchSeq++;
                         node.roundNumber = r;
                         node.tournamentId = tournamentId;
                         node.stageId = stageId;
@@ -675,7 +664,7 @@ public class SingleEliminationDAO extends DBContext {
             // Pass 2: Update next_match_id links now that all match IDs exist in DB
             try (PreparedStatement psUp = conn.prepareStatement(updateLinksSql)) {
                 for (DbMatchNode node : allMatches) {
-                    if (node.nextMatchId != null) {
+                    if (node.nextMatchId != null || node.winnerId != null) {
                         psUp.setString(1, node.nextMatchId);
                         psUp.setString(2, node.nextSlot);
                         if (node.winnerId != null) psUp.setString(3, node.winnerId); else psUp.setNull(3, Types.VARCHAR);

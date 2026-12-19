@@ -16,9 +16,14 @@
     <link rel="stylesheet" href="${pageContext.request.contextPath}/css/tournament-workspace.css?v=18">
     <link rel="stylesheet" href="${pageContext.request.contextPath}/css/rolling/rolling-create-tournament.css">
     <link rel="stylesheet" href="${pageContext.request.contextPath}/css/elo-series.css?v=10">
-    <script defer src="${pageContext.request.contextPath}/js/elo-qualifier.js"></script>
+    <c:if test="${eloMainSetup}">
+        <link rel="stylesheet" href="${pageContext.request.contextPath}/css/popup.css">
+        <link rel="stylesheet" href="${pageContext.request.contextPath}/css/tournament-setup.css">
+        <script defer src="${pageContext.request.contextPath}/js/standalone-format-layout.js?v=3"></script>
+    </c:if>
+    <script defer src="${pageContext.request.contextPath}/js/elo-qualifier.js?v=main-setup"></script>
 </head>
-<body class="ui-page workspace-page tournament-workspace series-page series-form-page subtournament-create-page elo-page">
+<body class="ui-page workspace-page tournament-workspace series-page series-form-page subtournament-create-page elo-page ${eloMainSetup ? 'teams-page standalone-setup' : ''}">
 <jsp:include page="/common/component/header.jsp">
     <jsp:param name="active" value="my-series"/><jsp:param name="themeToggle" value="true"/>
 </jsp:include>
@@ -30,7 +35,41 @@
         <summary>Điều hướng chuỗi giải</summary>
         <jsp:include page="/common/component/sidebar.jsp"><jsp:param name="seriesId" value="${eloSeries.id}"/></jsp:include>
     </details>
-    <main class="series-main">
+    <main class="${eloMainSetup ? 'teams-main' : 'series-main'}">
+    <c:choose>
+    <c:when test="${eloMainSetup}">
+        <header class="teams-page-header">
+            <h1 class="page-main-title">Thể thức &amp; đội tham gia</h1>
+            <div class="teams-page-actions">
+                <a class="btn btn-secondary" href="<c:out value='${mainUrl}'/>">Quay lại</a>
+                <button class="btn btn-mint" type="submit" form="eloMainSetupForm">Tiếp tục</button>
+            </div>
+        </header>
+        <c:if test="${not empty eloError}"><p class="elo-error" role="alert"><c:out value="${eloError}"/></p></c:if>
+        <c:set var="standaloneFormatEmbedded" value="${true}" scope="request"/>
+        <jsp:include page="/common/configure-tournament-format.jsp">
+            <jsp:param name="id" value="${eloMain.id}"/>
+        </jsp:include>
+        <c:remove var="standaloneFormatEmbedded" scope="request"/>
+        <section class="team-panel-card">
+            <div class="team-panel-header">
+                <h2 class="team-panel-title">Đội đã giành suất</h2>
+                <span class="count-badge">${eloMain.seats.size()} đội</span>
+            </div>
+            <div class="table-scroll-wrapper" tabindex="0" role="region" aria-label="Danh sách đội đã giành suất">
+                <table class="table">
+                    <thead><tr><th scope="col">Seed</th><th scope="col">Đội</th><th scope="col">Nhóm vòng loại</th></tr></thead>
+                    <tbody><c:forEach items="${eloMain.seats}" var="seat" varStatus="row">
+                        <tr><td>${row.count}</td><td><c:out value="${seat.name}"/></td><td><c:out value="${seat.group}"/></td></tr>
+                    </c:forEach></tbody>
+                </table>
+            </div>
+        </section>
+        <form id="eloMainSetupForm" method="post" action="<c:out value='${mainUrl}'/>" data-team-count="${eloMain.seats.size()}">
+            <input type="hidden" name="action" value="openMain">
+        </form>
+    </c:when>
+    <c:otherwise>
         <div data-ui-style="rolling-create-tournament-jsp-002">
             <a class="text-muted" href="<c:out value='${eventList}'/>"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Danh sách giải con</a>
         </div>
@@ -42,7 +81,7 @@
             <c:if test="${eloMain.status != 'DRAFT'}">
                 <c:url var="mainPlay" value="/my-tournaments"><c:param name="action" value="matches"/><c:param name="id" value="${eloMain.id}"/></c:url>
                 <c:if test="${eloMain.needsGroups}">
-                    <c:url var="mainPlay" value="/common/manage-group.jsp"><c:param name="id" value="${eloMain.id}"/><c:param name="seriesId" value="${eloSeries.id}"/><c:param name="format" value="GROUP_STAGE"/></c:url>
+                    <c:url var="mainPlay" value="/common/manage-group.jsp"><c:param name="id" value="${eloMain.id}"/><c:param name="seriesId" value="${eloSeries.id}"/><c:param name="format" value="${eloMain.groupFormat}"/></c:url>
                 </c:if>
                 <a class="btn btn-mint" href="<c:out value='${mainPlay}'/>">${eloMain.needsGroups ? 'Chia bảng' : 'Xem lịch đấu'}</a>
             </c:if>
@@ -156,19 +195,17 @@
                     </c:choose>
                 </section>
                 <c:if test="${eloMain.status == 'DRAFT'}">
-                    <form class="elo-open-main" method="post" action="<c:out value='${mainUrl}'/>">
-                        <input type="hidden" name="action" value="openMain">
-                        <label for="eloMainFormat">Thể thức giải chính</label>
-                        <select class="form-control" name="format" id="eloMainFormat" ${eloMain.ready ? '' : 'disabled'}>
-                            <option value="SINGLE_ELIMINATION">Single Elimination</option><option value="DOUBLE_ELIMINATION">Double Elimination</option>
-                            <option value="ROUND_ROBIN">Round Robin</option><option value="GROUP_STAGE" ${empty param.firstFormat or param.firstFormat == 'GROUP_STAGE' ? 'selected' : ''}>Group Stage</option><option value="SWISS_LITE">Swiss</option>
-                        </select>
-                        <button class="btn btn-mint" type="submit" ${eloMain.ready ? '' : 'disabled'}>Mở giải chính</button>
-                        <c:if test="${not eloMain.ready}"><p class="text-muted">Cần đủ đội từ các vòng loại đã chốt.</p></c:if>
-                    </form>
+                    <c:choose>
+                        <c:when test="${eloMain.ready}">
+                            <a class="btn btn-mint" href="<c:out value='${mainUrl}'/>&amp;action=setup">Thiết lập giải chính</a>
+                        </c:when>
+                        <c:otherwise><p class="text-muted">Cần đủ đội từ các vòng loại đã chốt.</p></c:otherwise>
+                    </c:choose>
                 </c:if>
             </c:otherwise>
         </c:choose>
+    </c:otherwise>
+    </c:choose>
     </main>
 </div>
 </body>

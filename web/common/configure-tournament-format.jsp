@@ -4,6 +4,7 @@
 <%@page import="dao.TournamentDAO, model.Tournament" %>
 <%
     boolean embeddedFormat = Boolean.TRUE.equals(request.getAttribute("standaloneFormatEmbedded"));
+    boolean eloMainSetup = embeddedFormat && Boolean.TRUE.equals(request.getAttribute("eloMainSetup"));
     String tournamentId = request.getParameter("id");
     String currentFormat = request.getParameter("format");
     String currentType = request.getParameter("type"); // SINGLE_STAGE or MULTI_STAGE
@@ -67,7 +68,7 @@
         currentType = "SINGLE_STAGE";
     }
 
-    boolean isRollingSubTournament = (seriesIdParam != null && !seriesIdParam.trim().isEmpty());
+    boolean isRollingSubTournament = !eloMainSetup && (seriesIdParam != null && !seriesIdParam.trim().isEmpty());
 
     if (!embeddedFormat) {
         String query = request.getQueryString();
@@ -156,10 +157,12 @@
                                 </div>
 
                                 <!-- Copy Configuration from Existing Tournament Button -->
+                                <% if (!eloMainSetup) { %>
                                 <button type="button" class="btn btn-secondary" onclick="openCopyConfigModal()"
                                     data-ui-style="configure-tournament-format-jsp-003" style="display: inline-flex;">
                                     <i class="fa-solid fa-copy"></i> <%= isRollingSubTournament ? "Sao chép điểm &amp; cấu hình" : "Sao chép cấu hình" %>
                                 </button>
+                                <% } %>
                                 <c:if test="${setupTemplatesAvailable}">
                                     <button type="button" class="btn btn-secondary" id="setup-template-open" aria-haspopup="dialog">
                                         <i class="fa-solid fa-bookmark" aria-hidden="true"></i> Mẫu cấu hình
@@ -289,6 +292,12 @@
                                                         <button type="button" class="format-pill-btn"
                                                             id="pillRoundRobin"
                                                             onclick="selectFormat('ROUND_ROBIN', true)"><span class="format-option-name">Round Robin</span><span class="format-option-hint">Các đội lần lượt gặp nhau</span></button>
+                                                        <% if (eloMainSetup) { %>
+                                                            <button type="button" class="format-pill-btn" id="pillSingleGroup"
+                                                                onclick="selectFormat('GROUP_STAGE', true)">Group Stage</button>
+                                                            <button type="button" class="format-pill-btn" id="pillSingleSwiss"
+                                                                onclick="selectFormat('SWISS_LITE', true)">Swiss</button>
+                                                        <% } %>
                                                     </div>
                                                 </div>
 
@@ -1370,6 +1379,10 @@
                                 if (btnSingle) btnSingle.classList.toggle('active', formatValue === 'SINGLE_ELIMINATION');
                                 if (btnDouble) btnDouble.classList.toggle('active', formatValue === 'DOUBLE_ELIMINATION');
                                 if (btnRound) btnRound.classList.toggle('active', isRoundRobin);
+                                var btnGroup = document.getElementById('pillSingleGroup');
+                                var btnSwiss = document.getElementById('pillSingleSwiss');
+                                if (btnGroup) btnGroup.classList.toggle('active', formatValue === 'GROUP_STAGE');
+                                if (btnSwiss) btnSwiss.classList.toggle('active', formatValue === 'SWISS_LITE');
                             }
 
                             // Multi Stage: Stage 1 format selection
@@ -1618,6 +1631,8 @@
                             }
 
                             function getTotalTeamsCount() {
+                                var confirmedRoster = document.getElementById('eloMainSetupForm');
+                                if (confirmedRoster) return Number(confirmedRoster.dataset.teamCount);
                                 if (tournamentId) {
                                     var rawTeams = readSetupItem('tourma_teams_' + tournamentId);
                                     if (rawTeams) {

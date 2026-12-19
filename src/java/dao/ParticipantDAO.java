@@ -51,10 +51,10 @@ public class ParticipantDAO {
         if (seriesId == null || seriesId.trim().isEmpty()) return resultMap;
         String sid = seriesId.trim();
 
-        String sql = "SELECT tm.* FROM teams tm " +
-                     "JOIN tournaments t ON tm.tournament_id = t.id " +
+        String sql = "SELECT tm.id, tm.tournament_id, tm.partner_participant_id, tm.raw_name, tm.normalized_name, tm.original_seed, tm.current_stage_id, tm.status, tm.created_at FROM tournaments t " +
+                     "JOIN teams tm ON tm.tournament_id = t.id " +
                      "WHERE t.series_id = ? " +
-                     "ORDER BY tm.tournament_id, tm.original_seed ASC";
+                     "ORDER BY t.id, tm.original_seed ASC OPTION (LOOP JOIN, FORCE ORDER, MAXDOP 1)";
         DBContext db = new DBContext();
         try (Connection conn = db.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {

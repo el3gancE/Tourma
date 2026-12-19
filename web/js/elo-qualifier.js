@@ -1,4 +1,34 @@
 (() => {
+    const mainSetup = document.getElementById('eloMainSetupForm');
+    if (mainSetup) {
+        const editor = document.getElementById('configureFormatForm');
+        const fields = ['tournamentType', 'format', 'stage1Format', 'stage2Format', 'advancingSeatsCount', 'multiConfig'];
+        mainSetup.addEventListener('submit', event => {
+            const count = Number(mainSetup.dataset.teamCount);
+            const first = editor.querySelector('#selectedTournamentType').value === 'MULTI_STAGE'
+                ? editor.querySelector('#stage1Format').value : editor.querySelector('#selectedFormat').value;
+            if ((first === 'SWISS_LITE' && count !== 16) || (first === 'ROUND_ROBIN' && count > 24)) {
+                event.preventDefault();
+                window.alert(first === 'SWISS_LITE' ? 'Swiss cần đúng 16 đội.' : 'Round Robin tối đa 24 đội.');
+                return;
+            }
+            if (!window.validateAndSubmitFormat(event)) {
+                event.preventDefault();
+                return;
+            }
+            fields.forEach(name => {
+                let input = mainSetup.elements.namedItem(name);
+                if (!input) {
+                    input = document.createElement('input');
+                    input.type = 'hidden';
+                    input.name = name;
+                    mainSetup.appendChild(input);
+                }
+                input.value = editor.querySelector('input[name="' + name + '"]').value;
+            });
+        });
+        window.submitStandaloneSetup = () => mainSetup.requestSubmit();
+    }
     const form = document.getElementById('eloQualifierForm');
     if (form) {
         const stage = document.getElementById('qualifierFinal');

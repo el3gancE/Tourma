@@ -79,6 +79,32 @@ public class SECutService {
     }
 
 
+    /** Split a seeded draw into branches that each produce one qualifier. */
+    public static List<List<Team>> splitOpeningDraw(List<Team> slots, int target, int branchSize) {
+        List<List<Team>> branches = new ArrayList<>();
+        if (slots.size() == target * branchSize) {
+            for (int branch = 0; branch < target; branch++) {
+                branches.add(slots.subList(branch * branchSize, (branch + 1) * branchSize));
+            }
+            return branches;
+        }
+
+        for (int branch = 0; branch < target; branch++) branches.add(new ArrayList<>());
+        int next = 0;
+        for (Team team : slots) {
+            if (team != null) branches.get(next++ % target).add(team);
+        }
+        for (int branch = 0; branch < target; branch++) {
+            List<Team> entrants = branches.get(branch);
+            List<Team> draw = entrants.size() == 1 ? entrants : drawInitialSlots(entrants, 0, true);
+            List<Team> padded = new ArrayList<>(Collections.nCopies(branchSize, (Team) null));
+            int step = branchSize / draw.size();
+            for (int slot = 0; slot < draw.size(); slot++) padded.set(slot * step, draw.get(slot));
+            branches.set(branch, padded);
+        }
+        return branches;
+    }
+
     /**
      * Delegate calculation of SE stopping round to CountAdvanceTeamService.
      */

@@ -207,9 +207,6 @@ public class RollingWindowPointService {
 
         String sKey = seriesId.trim();
 
-        // 0. Preload stage formats, teams and result categories if the series cache is cold
-        preloadSeriesData(sKey);
-
         SeriesDAO seriesDAO = new SeriesDAO();
         Series series = seriesDAO.getSeriesById(sKey);
         if (series == null) return resultList;
@@ -256,6 +253,13 @@ public class RollingWindowPointService {
             allTourneys = new ArrayList<>(allTourneys.subList(0, milestoneIndex + 1));
         }
 
+        ParticipantDAO participants = new ParticipantDAO();
+        Map<String, List<Team>> teamsByTournament = participants.getTeamsBySeriesId(sKey);
+        TournamentPlacementService placements = TournamentPlacementService.getInstance();
+        placements.preloadTournamentPlacements(allTourneys.stream()
+                .filter(tournament -> isConfirmed(tournament, changingTournamentId, targetStatus))
+                .map(Tournament::getId).toList());
+
         int totalCount = allTourneys.size();
         int activeStartIndex = Math.max(0, totalCount - windowSize);
         int droppedIndex = totalCount - windowSize - 1;
@@ -277,7 +281,7 @@ public class RollingWindowPointService {
             }
             Map<String, Integer> posPtsMap = parsePointsConfigJson(tCfgRaw);
 
-            List<Team> tourneyTeams = getCachedTeamsByTournamentId(t.getId());
+            List<Team> tourneyTeams = teamsByTournament.get(t.getId());
 
             Map<String, Integer> tourneyPtsMap = new HashMap<>();
             Map<String, Boolean> tourneyPartMap = new HashMap<>();
@@ -293,9 +297,9 @@ public class RollingWindowPointService {
                         tourneyPartMap.put(team.getNormalizedName().trim().toLowerCase(), true);
                     }
 
-                    TournamentPlacementService.PlacementResult result = TournamentPlacementService.getInstance()
-                            .getTournamentResults(t.getId()).get(team.getId());
-                    int pts = confirmed && dtoMap.containsKey(teamKey) ? resolvePointsForResult(result, posPtsMap) : 0;
+                    int pts = confirmed && dtoMap.containsKey(teamKey)
+                            ? resolvePointsForResult(placements.getTournamentResults(t.getId()).get(team.getId()), posPtsMap)
+                            : 0;
 
                     tourneyPtsMap.put(teamKey, pts);
 

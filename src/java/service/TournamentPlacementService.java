@@ -39,6 +39,7 @@ public class TournamentPlacementService {
     private static class MatchInfo {
         String id, groupId, bracketType, team1Id, team2Id, winnerId, loserId, status;
         int stageOrder, roundNumber;
+        Integer persistedStageOrder, matchOrder;
         Integer score1, score2;
         boolean bye;
     }
@@ -60,16 +61,40 @@ public class TournamentPlacementService {
     public Map<String, Map<String, Integer>> preloadSeriesPlacements(String seriesId) {
         Map<String, Map<String, Integer>> result = new HashMap<>();
         if (seriesId == null || seriesId.trim().isEmpty()) return result;
-        try {
-            Map<String,Context> contexts = loadContexts(seriesId.trim(), true);
-            for (Map.Entry<String,Context> entry : contexts.entrySet()) {
-                RESULTS.putIfAbsent(entry.getKey(), resolveResults(entry.getValue()));
-                Map<String,Integer> placements = getTournamentPlacements(entry.getKey());
-                result.put(entry.getKey(), placements);
-                RollingWindowPointService.getInstance().putCachedTournamentPlacements(entry.getKey(), placements);
+        try (Connection conn = new DBContext().getConnection();
+                PreparedStatement ps = conn.prepareStatement("SELECT id FROM tournaments WHERE series_id=? ORDER BY id")) {
+            ps.setString(1, seriesId.trim());
+            List<String> ids = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) ids.add(rs.getString(1));
+            }
+            preloadTournamentPlacements(conn, ids);
+            for (String id : ids) {
+                Map<String, Integer> placements = getTournamentPlacements(id);
+                result.put(id, placements);
+                RollingWindowPointService.getInstance().putCachedTournamentPlacements(id, placements);
             }
         } catch (Exception e) { throw new IllegalStateException("Cannot load series results", e); }
         return result;
+    }
+
+    public void preloadTournamentPlacements(List<String> tournamentIds) {
+        List<String> missing = tournamentIds.stream().filter(id -> !RESULTS.containsKey(id)).toList();
+        if (missing.isEmpty()) return;
+        try (Connection conn = new DBContext().getConnection()) {
+            preloadTournamentPlacements(conn, missing);
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot load series results", e);
+        }
+    }
+
+    private void preloadTournamentPlacements(Connection conn, List<String> ids) throws SQLException {
+        final int batchSize = 16;
+        for (int start = 0; start < ids.size(); start += batchSize) {
+            List<String> batch = ids.subList(start, Math.min(start + batchSize, ids.size()));
+            Map<String, Context> contexts = loadContexts(conn, batch);
+            contexts.forEach((id, context) -> RESULTS.putIfAbsent(id, resolveResults(context)));
+        }
     }
 
     public Map<String, Integer> getTournamentPlacements(String tournamentId) {
@@ -90,19 +115,19 @@ public class TournamentPlacementService {
     }
 
     public Map<String, PlacementResult> getTournamentResults(Connection conn, String tournamentId) throws SQLException {
-        Context context = loadContexts(conn, tournamentId, false).get(tournamentId);
+        Context context = loadContexts(conn, List.of(tournamentId)).get(tournamentId);
         return context == null ? Collections.emptyMap() : resolveResults(context);
     }
 
     /** Five reads per scope, independent of the number of tournaments in a Series. */
-    private Map<String,Context> loadContexts(String scopeId, boolean series) throws Exception {
+    private Map<String,Context> loadContexts(String scopeId) throws Exception {
         try (Connection conn = new DBContext().getConnection()) {
-            return loadContexts(conn, scopeId, series);
+            return loadContexts(conn, List.of(scopeId));
         }
     }
 
-    private Map<String,Context> loadContexts(Connection conn, String scopeId, boolean series) throws SQLException {
-        String filter = series ? "t.series_id=?" : "t.id=?";
+    private Map<String,Context> loadContexts(Connection conn, List<String> ids) throws SQLException {
+        String filter = "t.id IN (" + String.join(",", Collections.nCopies(ids.size(), "CAST(? AS varchar(50))")) + ")";
         Map<String,Context> contexts = new LinkedHashMap<>();
         String config = "CASE WHEN ISJSON(t.multi_stage_config)=1 THEN t.multi_stage_config ELSE '{}' END";
         String sql = "SELECT t.id AS tournament_id, t.tournament_type, t.advancing_seats_count, s.stage_order, s.format, "
@@ -113,9 +138,9 @@ public class TournamentPlacementService {
             + "JSON_VALUE(" + config + ", '$.stage2Config.drawPoints') AS d2, "
             + "JSON_VALUE(" + config + ", '$.stage2Config.lossPoints') AS l2 "
             + "FROM tournaments t LEFT JOIN tournament_stages s ON s.tournament_id=t.id WHERE " + filter
-            + " OPTION (LOOP JOIN, MAXDOP 1)";
+            + " OPTION (LOOP JOIN, FORCE ORDER, MAXDOP 1)";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, scopeId);
+            for (int i = 0; i < ids.size(); i++) ps.setString(i + 1, ids.get(i));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Context ctx = contexts.computeIfAbsent(rs.getString("tournament_id"), key -> new Context());
@@ -133,8 +158,8 @@ public class TournamentPlacementService {
                 }
             }
         }
-        try (PreparedStatement ps = conn.prepareStatement("SELECT tm.tournament_id, tm.id, tm.raw_name, tm.normalized_name, tm.original_seed FROM teams tm JOIN tournaments t ON t.id=tm.tournament_id WHERE " + filter + " ORDER BY tm.tournament_id,tm.original_seed,tm.id OPTION (LOOP JOIN, MAXDOP 1)")) {
-            ps.setString(1, scopeId);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT tm.tournament_id, tm.id, tm.raw_name, tm.normalized_name, tm.original_seed FROM tournaments t JOIN teams tm ON t.id=tm.tournament_id WHERE " + filter + " ORDER BY tm.tournament_id,tm.original_seed,tm.id OPTION (LOOP JOIN, FORCE ORDER, MAXDOP 1)")) {
+            for (int i = 0; i < ids.size(); i++) ps.setString(i + 1, ids.get(i));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Context ctx = contexts.get(rs.getString("tournament_id"));
@@ -145,14 +170,15 @@ public class TournamentPlacementService {
                 }
             }
         }
-        try (PreparedStatement ps = conn.prepareStatement("SELECT m.id,m.tournament_id,m.group_id,m.round_number,m.bracket_type,m.status,m.team1_id,m.team2_id,m.winner_id,m.loser_id,m.score1,m.score2,m.is_bye, ISNULL(s.stage_order,1) AS stage_order FROM matches m JOIN tournaments t ON t.id=m.tournament_id LEFT JOIN tournament_stages s ON s.id=m.stage_id WHERE " + filter + " ORDER BY m.tournament_id,s.stage_order,m.round_number,m.match_order,m.id OPTION (LOOP JOIN, MAXDOP 1)")) {
-            ps.setString(1, scopeId);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT m.id,m.tournament_id,m.group_id,m.round_number,m.bracket_type,m.status,m.team1_id,m.team2_id,m.winner_id,m.loser_id,m.score1,m.score2,m.is_bye,m.match_order, s.stage_order AS persisted_stage_order FROM tournaments t JOIN matches m ON t.id=m.tournament_id LEFT JOIN tournament_stages s ON s.id=m.stage_id WHERE " + filter + " OPTION (LOOP JOIN, FORCE ORDER, MAXDOP 1)")) {
+            for (int i = 0; i < ids.size(); i++) ps.setString(i + 1, ids.get(i));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Context ctx = contexts.get(rs.getString("tournament_id"));
                     MatchInfo m = new MatchInfo();
                     m.id=rs.getString("id"); m.groupId=rs.getString("group_id");
-                    m.stageOrder=rs.getInt("stage_order"); m.roundNumber=rs.getInt("round_number");
+                    m.persistedStageOrder=(Integer)rs.getObject("persisted_stage_order"); m.matchOrder=(Integer)rs.getObject("match_order");
+                    m.stageOrder=m.persistedStageOrder == null ? 1 : m.persistedStageOrder; m.roundNumber=rs.getInt("round_number");
                     m.bracketType=rs.getString("bracket_type"); m.status=rs.getString("status");
                     m.team1Id=rs.getString("team1_id"); m.team2Id=rs.getString("team2_id");
                     m.winnerId=rs.getString("winner_id"); m.loserId=rs.getString("loser_id");
@@ -173,7 +199,7 @@ public class TournamentPlacementService {
             }
         }
         try (PreparedStatement ps = conn.prepareStatement("SELECT t.id AS tournament_id,j.team_id FROM tournaments t CROSS APPLY OPENJSON(CASE WHEN ISJSON(t.stage2_teams)=1 THEN t.stage2_teams ELSE '[]' END) WITH (team_id nvarchar(100) '$.id') j WHERE " + filter)) {
-            ps.setString(1, scopeId);
+            for (int i = 0; i < ids.size(); i++) ps.setString(i + 1, ids.get(i));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Context ctx=contexts.get(rs.getString("tournament_id"));
@@ -181,19 +207,26 @@ public class TournamentPlacementService {
                 }
             }
         }
-        try (PreparedStatement ps = conn.prepareStatement("SELECT t.id AS tournament_id,g.id AS group_id,gt.team_id,gt.rank_in_group FROM tournaments t JOIN tournament_stages s ON s.tournament_id=t.id AND s.stage_order=1 JOIN groups g ON g.stage_id=s.id JOIN group_teams gt ON gt.group_id=g.id WHERE " + filter + " OPTION (LOOP JOIN, MAXDOP 1)")) {
-            ps.setString(1, scopeId);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT t.id AS tournament_id,g.id AS group_id,gt.team_id,gt.rank_in_group FROM tournaments t JOIN tournament_stages s ON s.tournament_id=t.id AND s.stage_order=1 JOIN groups g ON g.stage_id=s.id JOIN group_teams gt ON gt.group_id=g.id WHERE " + filter + " OPTION (LOOP JOIN, FORCE ORDER, MAXDOP 1)")) {
+            for (int i = 0; i < ids.size(); i++) ps.setString(i + 1, ids.get(i));
             try (ResultSet rs=ps.executeQuery()) {
                 while(rs.next()) contexts.get(rs.getString("tournament_id")).groupRanks
                     .computeIfAbsent(rs.getString("group_id"),k->new HashMap<>()).put(rs.getString("team_id"),rs.getInt("rank_in_group"));
             }
         }
+        // Keep the existing fixture order for placement resolution without a SQL sort grant.
+        Comparator<MatchInfo> matchOrder = Comparator
+                .comparing((MatchInfo match) -> match.persistedStageOrder, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparingInt(match -> match.roundNumber)
+                .thenComparing(match -> match.matchOrder, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(match -> match.id, String.CASE_INSENSITIVE_ORDER);
+        contexts.values().forEach(context -> context.matches.sort(matchOrder));
         return contexts;
     }
 
     private Map<String, PlacementResult> loadResults(String id) {
         try {
-            Context ctx=loadContexts(id,false).get(id);
+            Context ctx=loadContexts(id).get(id);
             return ctx == null ? Collections.emptyMap() : resolveResults(ctx);
         } catch (Exception e) { throw new IllegalStateException("Cannot calculate tournament results: " + id, e); }
     }

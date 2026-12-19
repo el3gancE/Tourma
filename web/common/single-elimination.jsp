@@ -78,9 +78,6 @@
                 if (t.getTournamentType() != null) {
                     tournamentType = t.getTournamentType();
                 }
-                if ("MULTI_STAGE".equals(tournamentType) && currentStage == 1) {
-                    cutTarget = t.getAdvancingSeatsCount();
-                }
                 if (dbStage2Teams == null) {
                     dbStage2Teams = t.getStage2Teams();
                 }
@@ -109,6 +106,7 @@
             }
 
             SingleEliminationDAO seDao = new SingleEliminationDAO();
+            cutTarget = seDao.getTournamentCutTarget(tourneyId, currentStage);
             String jsonM = seDao.getMatchesJsonForFrontend(tourneyId, currentStage);
             if (jsonM != null && !jsonM.trim().isEmpty() && !jsonM.trim().equals("[]")) {
                 dbMatchesJson = jsonM;
@@ -311,7 +309,6 @@
                     if (s2TeamsRaw && s2TeamsRaw.length > 0) {
                         preloadedTeams = s2TeamsRaw;
                     }
-                    cutTarget = 0; // Stage 2 plays to find a champion
                 }
 
                 window.TourmaContextDbMatches = dbMatches;

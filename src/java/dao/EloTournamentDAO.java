@@ -13,6 +13,8 @@ import java.util.Set;
 import java.util.UUID;
 
 public class EloTournamentDAO {
+    static final String FINAL_CUT_SEATS_SQL = "TRY_CONVERT(int, JSON_VALUE(CASE WHEN ISJSON(t.multi_stage_config)=1 "
+            + "THEN t.multi_stage_config ELSE '{}' END, '$.eloFinalCutSeats'))";
 
     public List<Map<String, Object>> list(String seriesId) throws Exception {
         String sql = """
@@ -96,14 +98,15 @@ public class EloTournamentDAO {
     }
 
     public record MainEvent(String id, String name, String status, BigDecimal importance,
-            List<Map<String, Object>> groups, List<Map<String, Object>> seats, boolean needsGroups) {
+            List<Map<String, Object>> groups, List<Map<String, Object>> seats, String groupFormat) {
         public String getId() { return id; }
         public String getName() { return name; }
         public String getStatus() { return status; }
         public BigDecimal getImportance() { return importance; }
         public List<Map<String, Object>> getGroups() { return groups; }
         public List<Map<String, Object>> getSeats() { return seats; }
-        public boolean isNeedsGroups() { return needsGroups; }
+        public boolean isNeedsGroups() { return groupFormat != null; }
+        public String getGroupFormat() { return groupFormat; }
         public boolean isReady() {
             return !groups.isEmpty() && groups.stream().allMatch(group -> Boolean.TRUE.equals(group.get("closed")))
                     && seats.size() >= 2;
@@ -113,9 +116,9 @@ public class EloTournamentDAO {
     public MainEvent overview(String seriesId, String mainId) throws Exception {
         try (Connection conn = new DBContext().getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT t.name, t.status, e.importance, CASE WHEN EXISTS (SELECT 1 FROM tournament_stages s
-                        WHERE s.tournament_id=t.id AND s.stage_order=1 AND s.format='GROUP_STAGE')
-                        AND NOT EXISTS (SELECT 1 FROM matches WHERE tournament_id=t.id) THEN 1 ELSE 0 END FROM tournaments t
+                    SELECT t.name, t.status, e.importance, (SELECT s.format FROM tournament_stages s
+                        WHERE s.tournament_id=t.id AND s.stage_order=1 AND s.format IN ('GROUP_STAGE', 'GSL')
+                          AND NOT EXISTS (SELECT 1 FROM matches WHERE tournament_id=t.id)) FROM tournaments t
                     JOIN elo_tournament_settings e ON e.tournament_id=t.id
                     WHERE t.series_id=? AND t.id=? AND t.series_event_type='MAIN'
                     """)) {
@@ -124,10 +127,10 @@ public class EloTournamentDAO {
                     if (!rs.next()) return null;
                     String name = rs.getString(1), status = rs.getString(2);
                     BigDecimal importance = rs.getBigDecimal(3);
-                    boolean needsGroups = rs.getBoolean(4);
+                    String groupFormat = rs.getString(4);
                     rs.close();
                     return new MainEvent(mainId, name, status, importance,
-                            qualifierGroups(conn, mainId), confirmedSeats(conn, mainId), needsGroups);
+                            qualifierGroups(conn, mainId), confirmedSeats(conn, mainId), groupFormat);
                 }
             }
         }
@@ -210,6 +213,18 @@ public class EloTournamentDAO {
         if (draft.seats() <= 0 || draft.seats() > ("SWISS_LITE".equals(lastFormat) ? 8 : finalEntrants - 1)) {
             throw new IllegalArgumentException("Số suất vượt quá số đội mà thể thức cuối có thể chọn.");
         }
+        if ("DOUBLE_ELIMINATION".equals(lastFormat) && draft.seats() > 1
+                && !service.CountAdvanceTeamService.isValidDECutTarget(finalEntrants, draft.seats())) {
+            throw new IllegalArgumentException("Double Elimination cần số suất vào giải chính là 1 hoặc lũy thừa của 2.");
+        }
+        Map<String, Object> config = new java.util.LinkedHashMap<>();
+        if (multi) {
+            config.put("stage1Format", draft.firstFormat());
+            config.put("stage2Format", draft.finalFormat());
+        }
+        if (draft.seats() > 1 && Set.of("SINGLE_ELIMINATION", "DOUBLE_ELIMINATION").contains(lastFormat)) {
+            config.put("eloFinalCutSeats", draft.seats());
+        }
         String qualifierId = "TOURNEY_" + UUID.randomUUID();
         try (Connection conn = new DBContext().getConnection()) {
             conn.setAutoCommit(false);
@@ -235,8 +250,7 @@ public class EloTournamentDAO {
                         """)) {
                     ps.setString(1, multi ? "MULTI_STAGE" : "SINGLE_STAGE");
                     ps.setInt(2, multi ? draft.stageCut() : draft.seats());
-                    ps.setNString(3, multi ? controller.SetupJson.encode(Map.of(
-                            "stage1Format", draft.firstFormat(), "stage2Format", draft.finalFormat())) : null);
+                    ps.setNString(3, config.isEmpty() ? null : controller.SetupJson.encode(config));
                     ps.setString(4, qualifierId); ps.executeUpdate();
                 }
                 insertStage(conn, qualifierId, 1, draft.firstFormat());
@@ -275,7 +289,9 @@ public class EloTournamentDAO {
         }
     }
 
-    public void openMain(String seriesId, String mainId, String format) throws Exception {
+    public record MainSetup(String type, String firstFormat, String finalFormat, int advancing, String config) {}
+
+    public void openMain(String seriesId, String mainId, MainSetup setup) throws Exception {
         try (Connection conn = new DBContext().getConnection()) {
             conn.setAutoCommit(false);
             try {
@@ -287,30 +303,58 @@ public class EloTournamentDAO {
                 }
                 List<Map<String, Object>> seats = confirmedSeats(conn, mainId);
                 int count = seats.size();
-                if (count < 2 || !Set.of("SINGLE_ELIMINATION", "DOUBLE_ELIMINATION", "ROUND_ROBIN", "GROUP_STAGE", "SWISS_LITE").contains(format)
-                        || ("SWISS_LITE".equals(format) && count != 16) || ("ROUND_ROBIN".equals(format) && count > 24)) {
-                    throw new IllegalArgumentException("Thể thức không phù hợp với số đội giành vé.");
-                }
+                boolean multi = "MULTI_STAGE".equals(setup.type());
+                validateMainSetup(setup, count, multi);
                 if (seats.stream().map(seat -> seat.get("partnerId")).distinct().count() != count) {
                     throw new IllegalArgumentException("Một đội xuất hiện ở nhiều suất vòng loại.");
                 }
-                try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM teams WHERE tournament_id=?")) {
-                    ps.setString(1, mainId);
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        SELECT CASE WHEN EXISTS (SELECT 1 FROM matches WHERE tournament_id=?)
+                          OR EXISTS (SELECT 1 FROM groups g JOIN tournament_stages s ON s.id=g.stage_id WHERE s.tournament_id=?)
+                          THEN 1 ELSE 0 END
+                        """)) {
+                    ps.setString(1, mainId); ps.setString(2, mainId);
                     try (ResultSet rs = ps.executeQuery()) {
                         rs.next();
-                        if (rs.getInt(1) > 0) throw new IllegalArgumentException("Giải nháp đã có danh sách đội ngoài luồng vòng loại.");
+                        if (rs.getBoolean(1)) throw new IllegalArgumentException("Giải chính đã có bảng hoặc lịch đấu.");
                     }
                 }
-                try (PreparedStatement ps = teamInsertStatement(conn)) {
-                    int seed = 1;
-                    for (Map<String, Object> seat : seats) {
-                        addTeam(ps, mainId, (String) seat.get("partnerId"), (String) seat.get("name"), seed++);
+                List<String> existingPartners = new ArrayList<>();
+                try (PreparedStatement ps = conn.prepareStatement("SELECT partner_participant_id FROM teams WHERE tournament_id=?")) {
+                    ps.setString(1, mainId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) existingPartners.add(rs.getString(1));
                     }
-                    ps.executeBatch();
                 }
-                insertStage(conn, mainId, 1, format);
-                try (PreparedStatement ps = conn.prepareStatement("UPDATE tournaments SET status='ONGOING' WHERE id=?")) {
-                    ps.setString(1, mainId); ps.executeUpdate();
+                if (existingPartners.isEmpty()) {
+                    try (PreparedStatement ps = teamInsertStatement(conn)) {
+                        int seed = 1;
+                        for (Map<String, Object> seat : seats) {
+                            addTeam(ps, mainId, (String) seat.get("partnerId"), (String) seat.get("name"), seed++);
+                        }
+                        ps.executeBatch();
+                    }
+                } else if (existingPartners.size() != count
+                        || !new java.util.HashSet<>(existingPartners).equals(
+                                seats.stream().map(seat -> seat.get("partnerId")).collect(java.util.stream.Collectors.toSet()))) {
+                    throw new IllegalArgumentException("Danh sách đội hiện tại không khớp các suất đã chốt.");
+                }
+                saveMainStage(conn, mainId, 1, setup.firstFormat());
+                if (multi) {
+                    saveMainStage(conn, mainId, 2, setup.finalFormat());
+                } else {
+                    try (PreparedStatement ps = conn.prepareStatement("DELETE FROM tournament_stages WHERE tournament_id=? AND stage_order=2")) {
+                        ps.setString(1, mainId); ps.executeUpdate();
+                    }
+                }
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        UPDATE tournaments SET status='ONGOING', tournament_type=?, advancing_seats_count=?,
+                            multi_stage_config=JSON_MODIFY(?, '$.eloFinalCutSeats', NULL) WHERE id=?
+                        """)) {
+                    ps.setString(1, setup.type());
+                    ps.setInt(2, multi || "GSL".equals(setup.firstFormat()) ? setup.advancing() : 0);
+                    ps.setNString(3, setup.config());
+                    ps.setString(4, mainId); ps.executeUpdate();
                 }
                 conn.commit();
             } catch (Exception e) {
@@ -321,6 +365,26 @@ public class EloTournamentDAO {
         clearCaches();
     }
 
+    private void validateMainSetup(MainSetup setup, int teams, boolean multi) {
+        String first = setup.firstFormat();
+        if (setup.config().isBlank() || (!multi && !"SINGLE_STAGE".equals(setup.type())) || teams < 2
+                || !Set.of("SINGLE_ELIMINATION", "DOUBLE_ELIMINATION", "ROUND_ROBIN", "GROUP_STAGE", "SWISS_LITE", "GSL").contains(first)
+                || (!multi && "GSL".equals(first))
+                || ("SWISS_LITE".equals(first) && teams != 16) || ("ROUND_ROBIN".equals(first) && teams > 24)) {
+            throw new IllegalArgumentException("Thể thức không phù hợp với số đội giành vé.");
+        }
+        int advancing = setup.advancing();
+        if (multi && (advancing < 4 || advancing >= teams
+                || !Set.of("SINGLE_ELIMINATION", "DOUBLE_ELIMINATION", "ROUND_ROBIN").contains(setup.finalFormat())
+                || ("ROUND_ROBIN".equals(setup.finalFormat()) && advancing > 24)
+                || ("SWISS_LITE".equals(first) && advancing != 8)
+                || ("DOUBLE_ELIMINATION".equals(first) && !service.CountAdvanceTeamService.isValidDECutTarget(teams, advancing))
+                || ("GSL".equals(first) && !service.CountAdvanceTeamService.isPowerOfTwo(advancing)))) {
+            throw new IllegalArgumentException("Thể thức giai đoạn 2 hoặc số đội đi tiếp không hợp lệ.");
+        }
+        if ("GSL".equals(first)) validateQualifierFormat(first, teams, advancing);
+    }
+
     private void insertStage(Connection conn, String id, int order, String format) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO tournament_stages (id,tournament_id,stage_order,stage_name,format,status)
@@ -329,6 +393,14 @@ public class EloTournamentDAO {
             ps.setString(1, "STAGE_" + UUID.randomUUID()); ps.setString(2, id);
             ps.setInt(3, order); ps.setNString(4, "Stage " + order); ps.setString(5, format); ps.executeUpdate();
         }
+    }
+
+    private void saveMainStage(Connection conn, String id, int order, String format) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE tournament_stages SET format=? WHERE tournament_id=? AND stage_order=?")) {
+            ps.setString(1, format); ps.setString(2, id); ps.setInt(3, order);
+            if (ps.executeUpdate() > 0) return;
+        }
+        insertStage(conn, id, order, format);
     }
 
     public void closeQualifier(String seriesId, String mainId, String qualifierId) throws Exception {
@@ -392,6 +464,28 @@ public class EloTournamentDAO {
         try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM elo_qualifiers WHERE qualifier_id=?")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+        }
+    }
+
+    static void enableFinalCutOnReset(Connection conn, String id) throws java.sql.SQLException {
+        if (!isLinkedQualifier(conn, id)) return;
+        String sql = """
+                UPDATE t SET multi_stage_config = JSON_MODIFY(
+                    CASE WHEN ISJSON(t.multi_stage_config)=1 THEN t.multi_stage_config ELSE '{}' END,
+                    '$.eloFinalCutSeats', q.seat_count)
+                FROM tournaments t
+                JOIN elo_qualifiers q ON q.qualifier_id=t.id
+                CROSS APPLY (VALUES (CASE WHEN t.tournament_type='MULTI_STAGE' THEN 2 ELSE 1 END)) final_stage(stage_order)
+                JOIN tournament_stages s ON s.tournament_id=t.id AND s.stage_order=final_stage.stage_order
+                WHERE t.id=? AND q.seat_count > 1
+                  AND q.seat_count < CASE WHEN final_stage.stage_order=2 THEN t.advancing_seats_count
+                      ELSE (SELECT COUNT(*) FROM teams WHERE tournament_id=t.id) END
+                  AND (s.format='SINGLE_ELIMINATION'
+                      OR (s.format='DOUBLE_ELIMINATION' AND (q.seat_count & (q.seat_count - 1))=0))
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, id);
+            ps.executeUpdate();
         }
     }
 

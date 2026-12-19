@@ -4,6 +4,7 @@
 <%@page import="dao.TournamentDAO"%>
 <%@page import="dao.ParticipantDAO"%>
 <%@page import="dao.DoubleEliminationDAO"%>
+<%@page import="dao.SingleEliminationDAO"%>
 <%@page import="model.Tournament"%>
 <%@page import="model.Team"%>
 <%@page import="java.util.List"%>
@@ -111,6 +112,8 @@
             }
 
             DoubleEliminationDAO deDao = new DoubleEliminationDAO();
+            int persistedCut = new SingleEliminationDAO().getTournamentCutTarget(tourneyId, currentStage);
+            if (persistedCut > 1) cutTarget = persistedCut;
             String jsonM = deDao.getMatchesJsonForFrontend(tourneyId, currentStage);
             if (jsonM != null && !jsonM.trim().isEmpty() && !jsonM.trim().equals("[]")) {
                 dbMatchesJson = jsonM;
@@ -358,14 +361,11 @@
                 try { localStorage.setItem('tourma_type_' + tourneyId, tournamentType); } catch(e) {}
                 var currentStage = <%= currentStage %>;
 
-                var cutTarget = 0;
-                if (currentStage === 2) {
-                    cutTarget = 0; // Stage 2 always plays to Grand Final champion!
-                } else if (!isMultiStage) {
+                var cutTarget = currentStage === 1 && isMultiStage ? 0 : <%= cutTarget %>;
+                if (currentStage === 1 && !isMultiStage) {
                     try { localStorage.removeItem('tourma_advance_count_' + tourneyId); } catch (e) { }
                     try { localStorage.removeItem('tourma_cut_target_' + tourneyId); } catch (e) { }
-                    cutTarget = 0;
-                } else {
+                } else if (currentStage === 1) {
                     try {
                         var multiCfg = JSON.parse(localStorage.getItem('tourma_multi_config_' + tourneyId));
                         if (multiCfg && multiCfg.stage1Config) {
@@ -407,7 +407,6 @@
                     } else if (preloadedTeams && preloadedTeams.length > 0) {
                         finalTeams = preloadedTeams;
                     }
-                    cutTarget = 0; // Stage 2 plays to Grand Final champion!
                 } else {
                     finalTeams = preloadedTeams;
                 }

@@ -237,7 +237,7 @@
                     var uMatches = upperGroups[u] || [];
                     uMatches.sort(function (a, b) { return getMatchTreeOrder(a) - getMatchTreeOrder(b); });
                     var uTitle = (window.TourmaDoubleElimAlgorithm && typeof window.TourmaDoubleElimAlgorithm.getUpperRoundTitle === 'function')
-                        ? window.TourmaDoubleElimAlgorithm.getUpperRoundTitle(u, maxUbRound, this.currentStage === 1 && this.cutTarget > 1)
+                        ? window.TourmaDoubleElimAlgorithm.getUpperRoundTitle(u, maxUbRound, this.cutTarget > 1)
                         : ('UB Round ' + u);
 
                     this.upperRounds.push({
@@ -253,7 +253,7 @@
                     var lMatches = lowerGroups[l] || [];
                     lMatches.sort(function (a, b) { return getMatchTreeOrder(a) - getMatchTreeOrder(b); });
                     var lTitle = (window.TourmaDoubleElimAlgorithm && typeof window.TourmaDoubleElimAlgorithm.getLowerRoundTitle === 'function')
-                        ? window.TourmaDoubleElimAlgorithm.getLowerRoundTitle(l, maxLbRound, this.currentStage === 1 && this.cutTarget > 1)
+                        ? window.TourmaDoubleElimAlgorithm.getLowerRoundTitle(l, maxLbRound, this.cutTarget > 1)
                         : ('LB Round ' + l);
 
                     this.lowerRounds.push({
@@ -1468,7 +1468,7 @@
         checkTournamentCompletion: function () {
             var self = this;
             // 1. Qualifier/Cut Stages (Cut Top N)
-            if (this.cutTarget && this.cutTarget > 1) {
+            if (this.cutTarget > 1 && !document.getElementById('eloQualifierBanner')) {
                 if (window.FinalStagePopup && typeof window.FinalStagePopup.closeBanner === 'function') {
                     window.FinalStagePopup.closeBanner();
                 }

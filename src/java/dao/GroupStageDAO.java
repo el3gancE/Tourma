@@ -838,7 +838,8 @@ public class GroupStageDAO extends DBContext {
     public boolean resetGroupMatchesInDB(String tournamentId, int stageOrder, String groupId) {
         if (tournamentId == null || tournamentId.trim().isEmpty()) return false;
         String resetMatchesSql = "UPDATE matches SET score1 = NULL, score2 = NULL, penalty1 = NULL, penalty2 = NULL, winner_id = NULL, loser_id = NULL, status = 'READY' "
-                + "WHERE tournament_id = ? AND stage_id IN (SELECT id FROM tournament_stages WHERE tournament_id=? AND stage_order=?) " + (groupId != null ? "AND group_id = ? " : "");
+                + "WHERE tournament_id = ? AND stage_id IN (SELECT id FROM tournament_stages WHERE tournament_id=? AND stage_order=?) " + (groupId != null ? "AND group_id = ?" : "")
+                + " OPTION (LOOP JOIN, MAXDOP 1)";
 
         String resetGroupTeamsSql = "UPDATE gt SET matches_played = 0, wins = 0, draws = 0, losses = 0, "
                 + "goals_scored = 0, goals_conceded = 0, goal_difference = 0, points = 0, rank_in_group = seed_in_group "

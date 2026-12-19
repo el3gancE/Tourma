@@ -51,6 +51,8 @@ public class EloMainTournamentServlet extends HttpServlet {
             String action = value(request, "action");
             int groupId = number(value(request, "group"));
             boolean creating = "createQualifier".equals(action);
+            boolean settingUp = "setup".equals(action) || "openMain".equals(action);
+            String mainUrl = "/elo/main?id=" + encode(series.getId()) + "&mainId=" + encode(mainId);
             if (submit) {
                 try {
                     switch (action) {
@@ -59,10 +61,21 @@ public class EloMainTournamentServlet extends HttpServlet {
                                         groupId, number(value(request, "seats")), value(request, "firstFormat"),
                                         value(request, "finalFormat"), number(value(request, "stageCut")), partners(request)));
                         case "closeQualifier" -> tournaments.closeQualifier(series.getId(), mainId, value(request, "qualifierId"));
-                        case "openMain" -> tournaments.openMain(series.getId(), mainId, value(request, "format"));
+                        case "openMain" -> {
+                            String type = value(request, "tournamentType");
+                            String first = "MULTI_STAGE".equals(type) ? value(request, "stage1Format") : value(request, "format");
+                            tournaments.openMain(series.getId(), mainId, new EloTournamentDAO.MainSetup(type, first,
+                                    value(request, "stage2Format"), number(value(request, "advancingSeatsCount")),
+                                    value(request, "multiConfig")));
+                            String next = Set.of("GROUP_STAGE", "GSL").contains(first)
+                                    ? "/common/manage-group.jsp?id=" + encode(mainId) + "&format=" + first + "&stage=1&seriesId=" + encode(series.getId())
+                                    : "/my-tournaments?action=matches&id=" + encode(mainId);
+                            response.sendRedirect(request.getContextPath() + next);
+                            return;
+                        }
                         default -> throw new IllegalArgumentException("Thao tác không hợp lệ.");
                     }
-                    response.sendRedirect(request.getContextPath() + "/elo/main?id=" + encode(series.getId()) + "&mainId=" + encode(mainId));
+                    response.sendRedirect(request.getContextPath() + mainUrl);
                     return;
                 } catch (IllegalArgumentException | IllegalStateException e) {
                     response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
@@ -71,6 +84,10 @@ public class EloMainTournamentServlet extends HttpServlet {
             }
             request.setAttribute("eloSeries", series);
             request.setAttribute("eloMain", main);
+            if (settingUp && "DRAFT".equals(main.status()) && main.isReady()) {
+                request.setAttribute("eloMainSetup", true);
+                request.setAttribute("setupTournament", new dao.TournamentDAO().getTournamentById(mainId, false));
+            }
             if (creating && "DRAFT".equals(main.status())) {
                 main.groups().stream().filter(group -> group.get("id").equals(groupId) && group.get("qualifierId") == null)
                         .findFirst().ifPresent(group -> request.setAttribute("eloQualifierGroup", group));

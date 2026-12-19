@@ -100,7 +100,7 @@
 
             // If this is Stage 1 with a Cut Target, only hydrate matches up to stopping round
             var stoppingRound = 0;
-            if (this.currentStage === 1 && this.cutTarget > 1) {
+            if (this.cutTarget > 1) {
                 stoppingRound = this.getStoppingRound();
                 if (stoppingRound > 0 && Array.isArray(dbMatches)) {
                     dbMatches = dbMatches.filter(function (m) {
@@ -171,7 +171,7 @@
                 for (var r = 1; r <= maxRound; r++) {
                     var rMatches = roundGroups[r] || [];
                     rMatches.sort(function (a, b) { return getMatchTreeOrder(a) - getMatchTreeOrder(b); });
-                    var isSEStage1 = this.currentStage === 1 && this.cutTarget > 1;
+                    var isSEStage1 = this.cutTarget > 1;
                     var rTitle = isSEStage1
                         ? (r === maxRound ? "Winner's Qualification" : 'Round ' + r)
                         : ((window.TourmaBracketAlgorithm && window.TourmaBracketAlgorithm.getRoundTitle)
@@ -1050,7 +1050,7 @@
          */
         checkTournamentCompletion: function () {
             // 1. Qualifier/Cut Stages (Cut Top N) never produce an overall tournament champion
-            if (this.cutTarget && this.cutTarget > 1) {
+            if (this.cutTarget > 1 && !document.getElementById('eloQualifierBanner')) {
                 if (window.FinalStagePopup && typeof window.FinalStagePopup.closeBanner === 'function') {
                     window.FinalStagePopup.closeBanner();
                 }

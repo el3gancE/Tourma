@@ -37,6 +37,7 @@ public class DeleteTournamentServlet extends HttpServlet {
         String seriesId = request.getParameter("seriesId");
 
         boolean success = false;
+        String failureMessage = "Chưa thể xóa giải đấu. Vui lòng tải lại danh sách rồi thử lại.";
         if (id != null && !id.trim().isEmpty()) {
             String tid = id.trim();
             TournamentDAO dao = new TournamentDAO();
@@ -64,9 +65,14 @@ public class DeleteTournamentServlet extends HttpServlet {
             if (success) {
                 response.getWriter().write("{\"success\":true,\"message\":\"Tournament deleted successfully\"}");
             } else {
-                response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-                response.getWriter().write("{\"success\":false,\"message\":\"Xóa giải đấu không thành công.\"}");
+                response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+                response.getWriter().write(SetupJson.encode(java.util.Map.of("success", false, "message", failureMessage)));
             }
+            return;
+        }
+
+        if (!success) {
+            response.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, failureMessage);
             return;
         }
 

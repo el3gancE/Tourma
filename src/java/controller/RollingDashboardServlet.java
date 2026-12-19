@@ -55,13 +55,8 @@ public class RollingDashboardServlet extends HttpServlet {
 
         if (series != null) {
             seriesId = series.getId();
-            service.RollingWindowPointService.getInstance().preloadSeriesData(seriesId);
-            tournamentsList = seriesDAO.getTournamentsBySeriesId(seriesId);
+            tournamentsList = tournamentDAO.getSeriesDashboardTournaments(seriesId);
             standingsList = seriesDAO.getStandingsBySeriesId(seriesId);
-            if ((standingsList == null || standingsList.isEmpty()) && tournamentsList != null && !tournamentsList.isEmpty()) {
-                service.RollingWindowPointService.getInstance().recalculateAndPersistStandings(seriesId);
-                standingsList = seriesDAO.getStandingsBySeriesId(seriesId);
-            }
             partnerList = seriesDAO.getPartnerParticipantsBySeriesId(seriesId);
         }
 

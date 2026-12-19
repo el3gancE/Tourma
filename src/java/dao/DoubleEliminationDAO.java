@@ -341,7 +341,7 @@ public class DoubleEliminationDAO extends DBContext {
             } catch (Exception ignore) {}
 
             int cut = new SingleEliminationDAO().getTournamentCutTarget(tournamentId, stageOrder);
-            if (cut > 1) {
+            if (cut > 1 && stageOrder == 1) {
                 int count = new ParticipantDAO().getTeamsByTournamentId(tournamentId).size();
                 if (!service.CountAdvanceTeamService.isValidDECutTarget(count, cut)) throw new IllegalStateException("Cấu hình cut DE không hợp lệ.");
                 int ub = service.DECutService.calculateUbStoppingRound(count, cut);
