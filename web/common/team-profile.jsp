@@ -58,8 +58,8 @@
         <link rel="stylesheet" href="${pageContext.request.contextPath}/css/style.css">
         <link rel="stylesheet" href="${pageContext.request.contextPath}/css/sidebar.css?v=18">
         <link rel="stylesheet" href="${pageContext.request.contextPath}/css/match-card.css?v=20261117-v2">
-        <link rel="stylesheet" href="${pageContext.request.contextPath}/css/team-profile.css?v=20261117-v4">
-        <link rel="stylesheet" href="${pageContext.request.contextPath}/css/team-badges.css?v=20261110-profile-latency-v4">
+        <link rel="stylesheet" href="${pageContext.request.contextPath}/css/team-profile.css?v=profile-badge-header">
+        <link rel="stylesheet" href="${pageContext.request.contextPath}/css/team-badges.css?v=profile-badge-right">
 
         <!-- Chart.js for Rank Progression Chart -->
         <script id="profile-chart-library" async src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -91,7 +91,7 @@
             <!-- Top Profile Card -->
             <div class="team-profile-main-card">
 
-                <!-- Team Name & Join Date Row with Badges on Top Right -->
+                <!-- Team name, join date and achievements -->
                 <div class="team-profile-title-row">
                     <div>
                         <h1 class="team-profile-name"><%= teamName %></h1>
@@ -99,7 +99,7 @@
                             <i class="fa-solid fa-calendar-days text-mint"></i> Ngày tham gia chuỗi: <%= joinDateStr %>
                         </div>
                     </div>
-                    <!-- Badges Top Right Container -->
+                    <!-- Profile badges -->
                     <div class="team-profile-badges-top" id="teamBadgesContainer">
                         <!-- Dynamically rendered by TeamBadgeEngine -->
                     </div>
@@ -583,7 +583,7 @@
         </script>
         <!-- Rolling Standings Engine, Modular Team Badge Engine & Unified Profile Stats Script -->
         <script src="${pageContext.request.contextPath}/js/rolling/rolling-standings-engine.js?v=20261110-profile-latency-v4"></script>
-        <script src="${pageContext.request.contextPath}/js/team-badge-engine.js?v=20261110-profile-latency-v4"></script>
+        <script src="${pageContext.request.contextPath}/js/team-badge-engine.js?v=profile-badge-rows"></script>
         <script src="${pageContext.request.contextPath}/js/team-profile.js?v=20261110-profile-latency-v4"></script>
         <script src="${pageContext.request.contextPath}/js/team-profile-history.js?v=20261117-match-history"></script>
     </body>

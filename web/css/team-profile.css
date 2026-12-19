@@ -1,10 +1,55 @@
 /* Team profile: shared Series shell, compact statistics and readable history. */
 .team-profile-page .series-main { display:flex; flex-direction:column; gap:24px; }
 .team-profile-page .team-profile-back-link { color:var(--ui-muted); font-size:11px; }
-.team-profile-page .team-profile-title-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:18px; padding-bottom:22px; border-bottom:1px solid var(--ui-line); margin-bottom:22px; }
+.team-profile-page .team-profile-title-row {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(0,2fr);
+    align-items:center;
+    gap:12px 24px;
+    padding-bottom:18px;
+    border-bottom:1px solid var(--ui-line);
+    margin-bottom:22px;
+}
 .team-profile-page .team-profile-name { font-size:30px; font-weight:700; line-height:1.4; overflow-wrap:anywhere; }
 .team-profile-page .team-profile-join-date { font-size:11px; color:var(--ui-muted); margin-top:8px; }
-.team-profile-page .team-profile-badges-top { display:flex; flex-wrap:wrap; gap:7px; }
+.team-profile-page .team-profile-badges-top {
+    display:flex;
+    flex-direction:column;
+    align-items:flex-end;
+    gap:8px;
+    min-width:0;
+}
+.team-profile-page .team-profile-badges-top:empty { display:none; }
+.team-profile-page .team-profile-title-row:has(.team-profile-badges-top:empty) {
+    grid-template-columns:minmax(0,1fr);
+}
+@media(max-width:850px) {
+    .team-profile-page .team-profile-title-row {
+        grid-template-columns:minmax(0,1fr);
+    }
+}
+.team-profile-page .team-profile-badge-row {
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    justify-content:flex-end;
+    width:100%;
+    gap:8px;
+}
+.team-profile-page .team-profile-badges-top .tourma-badge-pill {
+    flex:0 0 auto;
+    max-width:100%;
+    min-height:28px;
+    height:auto;
+    padding:5px 10px;
+    font-size:13px;
+    line-height:1.2;
+}
+.team-profile-page .team-profile-badges-top .tourma-badge-name {
+    min-width:0;
+    white-space:normal;
+    overflow-wrap:anywhere;
+}
 .team-profile-page .team-stat-grid-row1 { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:12px; }
 .team-profile-page .team-stat-grid-row2 { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-top:14px; }
 .team-profile-page .team-stat-box { display:flex; flex-direction:column; gap:12px; min-width:0; padding:18px; border:1px solid var(--ui-line); border-radius:8px; background:var(--ui-surface); }

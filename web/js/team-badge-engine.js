@@ -15,6 +15,68 @@
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  var profileBadgeObservers = new WeakMap();
+
+  function balanceProfileBadges(container, pills) {
+    var lastLayout = '';
+    var lastWidth = 0;
+
+    function layout() {
+      if (!pills.length || !container.isConnected) return;
+      var width = container.clientWidth;
+      if (!width) return;
+      lastWidth = width;
+      var gap = parseFloat(window.getComputedStyle(container).gap) || 8;
+      var widths = Array.from(pills, function (pill) { return pill.offsetWidth; });
+      var sizes = [];
+
+      // Keep at most four badges in a row and distribute the remainder evenly.
+      for (var rowCount = Math.ceil(pills.length / 4); rowCount <= pills.length; rowCount++) {
+        var base = Math.floor(pills.length / rowCount);
+        var extra = pills.length % rowCount;
+        sizes = Array.from({ length: rowCount }, function (_, row) {
+          return base + (row < extra ? 1 : 0);
+        });
+        var start = 0;
+        var fits = sizes.every(function (size) {
+          var rowWidth = widths.slice(start, start + size).reduce(function (sum, value) {
+            return sum + value;
+          }, 0) + gap * (size - 1);
+          start += size;
+          return rowWidth <= width;
+        });
+        if (fits) break;
+      }
+
+      var signature = sizes.join(',');
+      if (signature === lastLayout) return;
+      lastLayout = signature;
+      var focused = document.activeElement;
+      var fragment = document.createDocumentFragment();
+      var offset = 0;
+      sizes.forEach(function (size) {
+        var row = document.createElement('div');
+        row.className = 'team-profile-badge-row';
+        for (var index = 0; index < size; index++) row.appendChild(pills[offset++]);
+        fragment.appendChild(row);
+      });
+      container.replaceChildren(fragment);
+      if (Array.from(pills).includes(focused)) focused.focus({ preventScroll: true });
+    }
+
+    layout();
+    if (typeof ResizeObserver === 'function') {
+      var observer = new ResizeObserver(function () {
+        if (container.clientWidth !== lastWidth) layout();
+      });
+      observer.observe(container);
+      profileBadgeObservers.set(container, observer);
+      if (document.fonts) document.fonts.ready.then(function () {
+        if (profileBadgeObservers.get(container) === observer) layout();
+      });
+    }
+  }
+
   function normalizeStr(str) {
     if (!str) return '';
     try {
@@ -1349,6 +1411,11 @@
         : containerElementOrId;
 
       if (!container) return;
+      var existingObserver = profileBadgeObservers.get(container);
+      if (existingObserver) {
+        existingObserver.disconnect();
+        profileBadgeObservers.delete(container);
+      }
 
       // Clear caches on each render to prevent cross-team contamination
       champOfTourneyCache = {};
@@ -1495,6 +1562,7 @@
 
       // Smart boundary-aware tooltip alignment (prevents screen edge overflow)
       var pills = container.querySelectorAll('.tourma-badge-pill');
+      if (container.classList.contains('team-profile-badges-top')) balanceProfileBadges(container, pills);
       pills.forEach(function (pill) {
         var tooltip = pill.querySelector('.tourma-badge-tooltip');
         if (!tooltip) return;
@@ -1508,10 +1576,16 @@
           var windowWidth = window.innerWidth || document.documentElement.clientWidth;
           var tooltipWidth = tooltip.offsetWidth > 0 ? tooltip.offsetWidth : 260;
 
-          var isTopRightContainer = !!pill.closest('.team-profile-badges-top');
+          if (pill.closest('.team-profile-badges-top')) {
+            var left = Math.max(16, Math.min(pillRect.left, windowWidth - tooltipWidth - 16));
+            var arrow = Math.max(6, Math.min(pillRect.left + pillRect.width / 2 - left - 6, tooltipWidth - 18));
+            tooltip.style.setProperty('--badge-tooltip-left', (left - pillRect.left) + 'px');
+            tooltip.style.setProperty('--badge-tooltip-arrow', arrow + 'px');
+            return;
+          }
           var overflowsRight = (pillRect.left + tooltipWidth > windowWidth - 16);
 
-          if (overflowsRight || (isTopRightContainer && pillRect.right > windowWidth / 2)) {
+          if (overflowsRight) {
             tooltip.classList.add('align-right');
             tooltip.classList.remove('align-left');
             tooltip.style.left = 'auto';
@@ -1527,7 +1601,6 @@
         pill.addEventListener('mouseenter', checkPosition);
         pill.addEventListener('focus', checkPosition);
         pill.addEventListener('touchstart', checkPosition, { passive: true });
-        checkPosition();
       });
     }
   };

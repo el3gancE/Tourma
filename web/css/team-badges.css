@@ -3,7 +3,7 @@
    Pixel-perfect capsule pill matching sample design with tier color conventions
    ============================================================================ */
 
-/* Badges Container in Header Top Right */
+/* Badges in the profile header */
 .team-profile-badges-top {
   display: inline-flex;
   flex-wrap: wrap;
@@ -483,15 +483,15 @@
   right: auto !important;
 }
 
-/* Specific to Header Badges (.team-profile-badges-top) which are justified to flex-end (top right of screen) */
+/* Profile badges can occupy multiple rows. Keep tooltips inside the viewport. */
 .team-profile-badges-top .tourma-badge-tooltip {
-  left: auto !important;
-  right: 0 !important;
+  left: var(--badge-tooltip-left, 0px) !important;
+  right: auto !important;
 }
 
 .team-profile-badges-top .tourma-badge-tooltip::after {
-  left: auto !important;
-  right: 20px !important;
+  left: var(--badge-tooltip-arrow, 20px) !important;
+  right: auto !important;
 }
 
 .tourma-badge-pill:hover .tourma-badge-tooltip,

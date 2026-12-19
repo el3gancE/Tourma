@@ -28,9 +28,6 @@ public class TeamMatchHistoryService {
         private int stageOrder;
         private int roundNumber;
         private int matchOrder;
-        private String stageFormat;
-        private String bracketType;
-        private String roundKey;
         private String roundLabel;
         private String result;
         private int teamScore;
@@ -124,25 +121,48 @@ public class TeamMatchHistoryService {
             return list;
         }
 
-        String sql = "SELECT m.tournament_id, m.round_number, COALESCE(m.match_order, 0) AS match_order, "
-                + "m.bracket_type, COALESCE(s.stage_order, 1) AS stage_order, "
-                + "s.format AS stage_format, "
-                + "m.team1_id, m.team2_id, a.raw_name AS team1_name, b.raw_name AS team2_name, "
-                + "m.score1, m.score2, m.penalty1, m.penalty2, m.winner_id "
-                + "FROM matches m "
-                + "JOIN tournaments t ON t.id = m.tournament_id "
-                + "JOIN teams a ON a.id = m.team1_id AND a.tournament_id = m.tournament_id "
-                + "JOIN teams b ON b.id = m.team2_id AND b.tournament_id = m.tournament_id "
-                + "LEFT JOIN tournament_stages s ON s.id = m.stage_id AND s.tournament_id = m.tournament_id "
-                + "WHERE t.series_id = ? AND ISNULL(m.is_bye, 0) = 0 AND m.team1_id <> m.team2_id "
-                + "AND UPPER(m.status) IN ('FINISHED', 'COMPLETED', 'DONE') "
-                + "AND m.score1 >= 0 AND m.score2 >= 0 OPTION (LOOP JOIN, MAXDOP 1)";
+        // Resolve the team's matches through its per-tournament IDs. Keep the round
+        // counts for SE labels, without transferring other teams' match histories.
+        String sql = """
+                WITH self AS (SELECT team_id FROM OPENJSON(?) WITH (team_id varchar(50) '$')),
+                selected AS (
+                    SELECT m.* FROM self x JOIN matches m ON m.team1_id=x.team_id
+                    UNION ALL
+                    SELECT m.* FROM self x JOIN matches m ON m.team2_id=x.team_id
+                    WHERE NOT EXISTS (SELECT 1 FROM self y WHERE y.team_id=m.team1_id)
+                )
+                SELECT m.tournament_id, m.round_number, COALESCE(m.match_order, 0) AS match_order,
+                    m.bracket_type, COALESCE(s.stage_order, 1) AS stage_order, s.format AS stage_format,
+                    m.team1_id, m.team2_id, a.raw_name AS team1_name, b.raw_name AS team2_name,
+                    m.score1, m.score2, m.penalty1, m.penalty2, m.winner_id,
+                    CASE WHEN s.format IS NULL OR UPPER(s.format) LIKE '%SINGLE%' THEN (
+                        SELECT COUNT(*) FROM matches slot
+                        JOIN teams sa ON sa.id=slot.team1_id AND sa.tournament_id=slot.tournament_id
+                        JOIN teams sb ON sb.id=slot.team2_id AND sb.tournament_id=slot.tournament_id
+                        LEFT JOIN tournament_stages ss ON ss.id=slot.stage_id AND ss.tournament_id=slot.tournament_id
+                        WHERE slot.tournament_id=m.tournament_id AND slot.round_number=m.round_number
+                          AND COALESCE(ss.stage_order, 1)=COALESCE(s.stage_order, 1)
+                          AND COALESCE(slot.bracket_type, '')=COALESCE(m.bracket_type, '')
+                          AND ISNULL(slot.is_bye, 0)=0 AND slot.team1_id<>slot.team2_id
+                          AND UPPER(slot.status) IN ('FINISHED', 'COMPLETED', 'DONE')
+                          AND slot.score1>=0 AND slot.score2>=0
+                    ) ELSE 0 END AS round_slots
+                FROM selected m
+                JOIN tournaments t ON t.id=m.tournament_id
+                JOIN teams a ON a.id=m.team1_id AND a.tournament_id=m.tournament_id
+                JOIN teams b ON b.id=m.team2_id AND b.tournament_id=m.tournament_id
+                LEFT JOIN tournament_stages s ON s.id=m.stage_id AND s.tournament_id=m.tournament_id
+                WHERE t.series_id=? AND ISNULL(m.is_bye, 0)=0 AND m.team1_id<>m.team2_id
+                  AND UPPER(m.status) IN ('FINISHED', 'COMPLETED', 'DONE')
+                  AND m.score1>=0 AND m.score2>=0
+                OPTION (LOOP JOIN, MAXDOP 1)
+                """;
 
-        Map<String, Integer> roundSlotCounts = new HashMap<>();
         DBContext db = new DBContext();
         try (Connection conn = db.getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, seriesId.trim());
+            ps.setNString(1, controller.SetupJson.encode(perfByTeamId.keySet()));
+            ps.setString(2, seriesId.trim());
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String tourneyId = rs.getString("tournament_id");
@@ -151,9 +171,6 @@ public class TeamMatchHistoryService {
                     int stgOrder = rs.getInt("stage_order");
                     int rNum = rs.getInt("round_number");
                     String bType = rs.getString("bracket_type");
-                    String rKey = tourneyId + ":" + stgOrder + ":" + (bType != null ? bType : "") + ":" + rNum;
-                    roundSlotCounts.merge(rKey, 1, Integer::sum);
-
                     String t1Id = rs.getString("team1_id");
                     String t2Id = rs.getString("team2_id");
                     boolean firstIsSelf = perfByTeamId.containsKey(t1Id);
@@ -197,9 +214,7 @@ public class TeamMatchHistoryService {
                     mh.setStageOrder(stgOrder);
                     mh.setRoundNumber(rNum);
                     mh.setMatchOrder(rs.getInt("match_order"));
-                    mh.stageFormat = rs.getString("stage_format");
-                    mh.bracketType = bType;
-                    mh.roundKey = rKey;
+                    mh.setRoundLabel(formatRoundLabel(rs.getString("stage_format"), bType, rNum, rs.getInt("round_slots")));
                     mh.setResult(resCode);
                     mh.setTeamScore(firstIsSelf ? s1 : s2);
                     mh.setOpponentScore(firstIsSelf ? s2 : s1);
@@ -208,11 +223,6 @@ public class TeamMatchHistoryService {
                     mh.setOpponentName(oppName != null ? oppName : "");
                     list.add(mh);
                 }
-            }
-
-            for (MatchRecordDTO mh : list) {
-                int slots = roundSlotCounts.getOrDefault(mh.roundKey, 0);
-                mh.setRoundLabel(formatRoundLabel(mh.stageFormat, mh.bracketType, mh.getRoundNumber(), slots));
             }
 
             list.sort((a, b) -> {
